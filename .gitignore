@@ -3,3 +3,6 @@
 __pycache__/
 .pytest_cache/
 .claude/settings.local.json
+
+# personal data: real candidate profile (see profile.example.md)
+profile.md
