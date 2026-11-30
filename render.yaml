@@ -1,0 +1,25 @@
+# Render Blueprint: the FastAPI backend and the Streamlit demo page.
+# In Render: New > Blueprint, pick this repository, then fill in the values
+# marked `sync: false` when Render asks for them. Secrets are never stored here.
+# The Python version comes from .python-version.
+services:
+  - type: web
+    name: ask-api
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /health
+    envVars:
+      - key: ANTHROPIC_API_KEY
+        sync: false # paste your key in Render's dashboard
+
+  - type: web
+    name: ask-demo
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements-ui.txt
+    startCommand: streamlit run demo_page.py --server.port $PORT --server.address 0.0.0.0 --server.headless true
+    envVars:
+      - key: API_URL
+        sync: false # the ask-api service's URL, e.g. https://ask-api.onrender.com

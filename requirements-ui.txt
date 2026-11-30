@@ -1,0 +1,3 @@
+# The Streamlit demo page (demo_page.py). The API's own dependencies are in requirements.txt.
+streamlit==1.67.0
+requests==2.34.2
