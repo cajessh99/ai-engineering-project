@@ -10,7 +10,7 @@ what the choice risks, and when to revisit it.
 in front of it. So the model has to:
 
 1. return a valid structured answer (the JSON schema in `main.py`), every time;
-2. respond at least as fast as the larger models;
+2. respond as fast as the larger models;
 3. cost as little as possible, because every request is paid API usage.
 
 Answer quality on hard reasoning, long documents or code matters little here. Those needs
@@ -18,19 +18,21 @@ belong to the capstone project later in the course.
 
 ## Options compared
 
-All three models ran the same question ("Reply with one short sentence: what is FastAPI?")
-through the same code, in JSON mode at `effort: medium`.
+Each model answered the same question ("Reply with one short sentence: what is FastAPI?")
+through the same code, in JSON mode at `effort: medium`. Haiku and Sonnet ran 5 times each,
+alternating, from the same machine against the real Anthropic API. Opus ran once, on the
+live Render API, before the switch.
 
-| Model | Price per million tokens (input / output) | Tokens used | Cost | Latency |
+| Model | Price per million tokens (input / output) | Tokens used | Cost per answer (median) | Latency, median (range) |
 | --- | --- | --- | --- | --- |
-| Claude Opus 5.5 | $4.00 / $20.00 | 484 | $0.002848 | 3.4 s |
-| Claude Sonnet 5.5 | $2.00 / $10.00 | 502 | $0.001604 | 2.8 s |
-| **Claude Haiku 5.5** | **$0.10 / $0.50** | **486** | **$0.000072** | **1.5 s** |
+| Claude Opus 5.5 | $4.00 / $20.00 | 484 | $0.002848 | 3.4 s (1 run) |
+| Claude Sonnet 5.5 | $2.00 / $10.00 | 500–502 | $0.001594 | 1.87 s (1.83–1.92 s) |
+| **Claude Haiku 5.5** | **$0.10 / $0.50** | **488–503** | **$0.000073** | **1.92 s (1.76–2.13 s)** |
 
-Opus and Sonnet were measured on the live Render API; Haiku was measured locally against the
-real Anthropic API before deploying. Latency is from request to complete answer, so it varies
-from run to run and with network distance. One run per model shows the size of the gap, not an
-exact figure.
+Latency is from request to complete answer. Haiku and Sonnet are within 50 ms of each other at
+the median, which is less than either model's run-to-run spread, so they are equally fast on
+this kind of request. Single runs vary more: one live Haiku answer took 2.7 s right after
+deploying, and one live Sonnet answer took 2.8 s.
 
 Haiku 5.5 charges $0.50 / $2.50 when a prompt is longer than 100K tokens. A single question
 is a few hundred tokens, so only a very long chat history in the Next.js UI reaches that rate.
@@ -40,8 +42,8 @@ is a few hundred tokens, so only a very long chat history in the Next.js UI reac
 
 - **Cost.** About 22 times cheaper than Sonnet 5.5 and 40 times cheaper than Opus 5.5 per
   answer. A thousand questions like the one above cost about $0.07.
-- **Latency.** The fastest of the three, about half Sonnet's time. Switching made the API
-  faster, not slower.
+- **Latency.** The same as Sonnet 5.5 (about 1.9 s at the median) and faster than the single
+  Opus 5.5 run. The switch cut cost without slowing the API down.
 - **Fit for the task.** Short factual answers in a fixed JSON shape are what Haiku is built
   for. On the test question it gave the same one-sentence answer as Opus 5.5, with `confidence: high`.
 - **Same code path.** Haiku 5.5 supports structured outputs, streaming and the `effort`
