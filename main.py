@@ -18,7 +18,7 @@ from costs import estimate_cost_usd, usage_summary
 
 load_dotenv()  # reads ANTHROPIC_API_KEY (and optional FRONTEND_ORIGINS) from .env
 
-MODEL = "claude-opus-5-5"
+MODEL = "claude-sonnet-5-5"
 # Streaming avoids HTTP timeouts, so the model gets room for long answers.
 MAX_TOKENS = 64000
 EFFORT = "medium"

@@ -59,7 +59,7 @@ export default function Composer({ placeholder, streaming, onSend, onStop }: Pro
         <span className="composer-hint">
           {text.length > MAX_QUESTION_CHARS * 0.9
             ? `${text.length} / ${MAX_QUESTION_CHARS}`
-            : "Opus 5.5"}
+            : "Sonnet 5.5"}
         </span>
         {streaming ? (
           <button type="button" className="send-button" onClick={onStop} aria-label="Stop response">

@@ -328,7 +328,7 @@ def test_ask_done_event_reports_model_usage_latency_and_cost(fake_claude):
     assert done["tokens_used"] == 1_500
     assert isinstance(done["latency_ms"], int) and done["latency_ms"] >= 0
     # 1,000 input tokens at $4/M + 500 output tokens at $20/M
-    assert done["cost_usd"] == pytest.approx(0.014)
+    assert done["cost_usd"] == pytest.approx(0.007)  # 1000 in x $2 + 500 out x $10 per million
 
 
 def test_ask_streaming_sends_no_output_format(fake_claude):
@@ -384,7 +384,7 @@ def test_json_returns_validated_answer_and_stats(fake_claude):
     assert body["model"] == main.MODEL
     assert body["tokens_used"] == 1_500
     assert body["usage"]["output_tokens"] == 500
-    assert body["cost_usd"] == pytest.approx(0.014)
+    assert body["cost_usd"] == pytest.approx(0.007)  # 1000 in x $2 + 500 out x $10 per million
     sent = fake_claude.calls[0]
     assert sent["output_config"]["effort"] == main.EFFORT
     assert sent["output_config"]["format"]["type"] == "json_schema"

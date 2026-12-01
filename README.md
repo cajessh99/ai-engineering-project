@@ -135,8 +135,8 @@ with Pydantic, so `answer` always has the same fields:
     "sources_needed": false
   },
   "tokens_used": 205,
-  "cost_usd": 0.00218,
-  "model": "claude-opus-5-5",
+  "cost_usd": 0.00109,
+  "model": "claude-sonnet-5-5",
   "usage": {"input_tokens": 120, "output_tokens": 85, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0},
   "latency_ms": 3400
 }
