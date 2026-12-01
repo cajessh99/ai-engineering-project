@@ -18,7 +18,8 @@ from costs import estimate_cost_usd, usage_summary
 
 load_dotenv()  # reads ANTHROPIC_API_KEY (and optional FRONTEND_ORIGINS) from .env
 
-MODEL = "claude-sonnet-5-5"
+# Haiku is the fastest, lowest-cost Claude model; see MODEL_CHOICE.md.
+MODEL = "claude-haiku-5-5"
 # Streaming avoids HTTP timeouts, so the model gets room for long answers.
 MAX_TOKENS = 64000
 EFFORT = "medium"
@@ -110,7 +111,7 @@ class Usage(BaseModel):
 
 
 class AnswerStats(BaseModel):
-    model: str = Field(description="The model that produced the answer (a fallback model if one took over).")
+    model: str = Field(description="The model that produced the answer.")
     tokens_used: int = Field(description="All tokens the answer used: input (cached or not) plus output.")
     usage: Usage
     latency_ms: int = Field(description="Time from receiving the request to the complete answer.")
@@ -151,10 +152,6 @@ async def open_stream(stack: AsyncExitStack, messages: list[dict], output_format
                 model=MODEL,
                 max_tokens=MAX_TOKENS,
                 output_config=output_config,
-                # If the model declines on safety grounds, the API retries on a
-                # fallback model within the same call.
-                betas=["server-side-fallback-2026-07-01"],
-                fallbacks="default",
                 messages=messages,
             )
         )
@@ -203,12 +200,7 @@ def sse(event: dict) -> str:
 
 
 async def stream_answer(stack: AsyncExitStack, stream, started: float) -> AsyncIterator[str]:
-    """Relay Claude's text as SSE events, ending with a `done` or `error` event.
-
-    If the requested model declines partway and a fallback model takes over,
-    the fallback continues from the text already sent, so every text delta is
-    passed through as-is.
-    """
+    """Relay Claude's text as SSE events, ending with a `done` or `error` event."""
     async with stack:  # closes the Anthropic stream, also when the client disconnects
         sent_text = False
         try:

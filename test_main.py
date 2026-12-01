@@ -121,7 +121,7 @@ def test_ask_streams_claudes_answer(fake_claude):
     assert answer_text(evts) == "FastAPI is a Python web framework."
     sent = fake_claude.calls[0]
     assert sent["model"] == main.MODEL
-    assert sent["fallbacks"] == "default"
+    assert "fallbacks" not in sent  # Haiku has no server-side fallback
     assert sent["messages"] == [{"role": "user", "content": "What is FastAPI?"}]
     assert fake_claude.last_stream.closed
 
@@ -328,7 +328,7 @@ def test_ask_done_event_reports_model_usage_latency_and_cost(fake_claude):
     assert done["tokens_used"] == 1_500
     assert isinstance(done["latency_ms"], int) and done["latency_ms"] >= 0
     # 1,000 input tokens at $4/M + 500 output tokens at $20/M
-    assert done["cost_usd"] == pytest.approx(0.007)  # 1000 in x $2 + 500 out x $10 per million
+    assert done["cost_usd"] == pytest.approx(0.00035)  # 1000 in x $0.10 + 500 out x $0.50 per million
 
 
 def test_ask_streaming_sends_no_output_format(fake_claude):
@@ -344,6 +344,16 @@ def test_cost_includes_cache_reads_and_writes():
 
     # Cache writes at 1.25 x $4, cache reads at $0.20 (per million tokens)
     assert costs.estimate_cost_usd(usage, "claude-opus-5-5") == pytest.approx(5.20)
+
+
+def test_haiku_charges_the_long_prompt_rate_above_100k_tokens():
+    short = SimpleNamespace(input_tokens=100_000, output_tokens=1_000)
+    long = SimpleNamespace(input_tokens=90_000, cache_read_input_tokens=20_000, output_tokens=1_000)
+
+    # Up to 100K prompt tokens: $0.10 in, $0.50 out per million
+    assert costs.estimate_cost_usd(short, "claude-haiku-5-5") == pytest.approx(0.0105)
+    # Above it, every token moves to $0.50 in, $0.05 cache read, $2.50 out
+    assert costs.estimate_cost_usd(long, "claude-haiku-5-5") == pytest.approx(0.0485)
 
 
 def test_cost_prices_each_model_when_a_fallback_took_over():
@@ -384,7 +394,7 @@ def test_json_returns_validated_answer_and_stats(fake_claude):
     assert body["model"] == main.MODEL
     assert body["tokens_used"] == 1_500
     assert body["usage"]["output_tokens"] == 500
-    assert body["cost_usd"] == pytest.approx(0.007)  # 1000 in x $2 + 500 out x $10 per million
+    assert body["cost_usd"] == pytest.approx(0.00035)  # 1000 in x $0.10 + 500 out x $0.50 per million
     sent = fake_claude.calls[0]
     assert sent["output_config"]["effort"] == main.EFFORT
     assert sent["output_config"]["format"]["type"] == "json_schema"

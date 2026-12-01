@@ -135,8 +135,8 @@ with Pydantic, so `answer` always has the same fields:
     "sources_needed": false
   },
   "tokens_used": 205,
-  "cost_usd": 0.00109,
-  "model": "claude-sonnet-5-5",
+  "cost_usd": 0.000055,
+  "model": "claude-haiku-5-5",
   "usage": {"input_tokens": 120, "output_tokens": 85, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0},
   "latency_ms": 3400
 }
@@ -172,10 +172,11 @@ rate limits) come back as ordinary HTTP errors with a `detail` message.
 ### Usage and cost
 
 Every answer reports `tokens_used` (input, cached input and output tokens together),
-the breakdown in `usage`, the `model` that answered (a fallback model, if one took over),
+the breakdown in `usage`, the `model` that answered,
 `latency_ms` from request to finished answer, and `cost_usd`. The cost is an estimate
 from the per-model prices in `costs.py`, at standard API rates; it is `null` for a model
 with no price listed there. The chat shows these under each answer (hover for the
 breakdown), and the backend logs them for every request, without the question or answer text.
 
-Each request uses a small amount of paid Anthropic API usage.
+Each request uses a small amount of paid Anthropic API usage. The API uses Claude Haiku 5.5;
+[MODEL_CHOICE.md](MODEL_CHOICE.md) explains why.

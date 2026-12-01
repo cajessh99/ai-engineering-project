@@ -9,6 +9,9 @@ from dataclasses import dataclass
 
 # Writing to the 5-minute prompt cache costs 1.25x the input price.
 CACHE_WRITE_MULTIPLIER = 1.25
+# Some models charge a higher rate for the whole request once the prompt
+# (input plus cached input tokens) is longer than this.
+LONG_PROMPT_TOKENS = 100_000
 
 
 @dataclass(frozen=True)
@@ -16,9 +19,13 @@ class Price:
     input: float
     output: float
     cache_read: float
+    long_prompt: "Price | None" = None  # rates for prompts over LONG_PROMPT_TOKENS
 
 
 PRICES: dict[str, Price] = {
+    "claude-haiku-5-5": Price(
+        input=0.10, output=0.50, cache_read=0.01, long_prompt=Price(input=0.50, output=2.50, cache_read=0.05)
+    ),
     "claude-opus-5-5": Price(input=4.00, output=20.00, cache_read=0.20),
     "claude-opus-5": Price(input=5.00, output=25.00, cache_read=0.50),
     "claude-opus-4-8": Price(input=5.00, output=25.00, cache_read=0.50),
@@ -42,6 +49,11 @@ def usage_summary(usage) -> dict[str, int]:
 
 
 def _cost(price: Price, usage) -> float:
+    prompt_tokens = sum(
+        _tokens(usage, f) for f in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")
+    )
+    if price.long_prompt is not None and prompt_tokens > LONG_PROMPT_TOKENS:
+        price = price.long_prompt
     return (
         _tokens(usage, "input_tokens") * price.input
         + _tokens(usage, "cache_creation_input_tokens") * price.input * CACHE_WRITE_MULTIPLIER
