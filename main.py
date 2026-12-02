@@ -38,6 +38,15 @@ FRONTEND_ORIGINS = [
     if origin.strip()
 ]
 
+# A JSON answer that fails validation is asked for again this many times.
+VALIDATION_RETRIES = 1
+# force_bad's first attempt drops the JSON schema and adds this instruction,
+# so the answer comes back malformed and the guardrail has something to catch.
+BAD_OUTPUT_INSTRUCTION = (
+    "Reply with ONLY a JSON object with the keys answer, confidence and sources_needed. "
+    "Set confidence to the string 'very high'."
+)
+
 # Stop reasons that mean the answer was cut off before Claude finished it.
 TRUNCATED_STOP_REASONS = {"max_tokens", "model_context_window_exceeded"}
 
@@ -68,9 +77,14 @@ class AskRequest(BaseModel):
     history: list[Turn] = Field(default_factory=list, max_length=MAX_HISTORY_TURNS)
     # False: one JSON answer. True: the answer streamed as server-sent events (the chat UI).
     stream: bool = False
+    # Guardrail demo: the first attempt asks Claude for output that breaks the
+    # schema, so validation rejects it and the retry returns a valid answer.
+    force_bad: bool = False
 
     @model_validator(mode="after")
     def check_history(self):
+        if self.force_bad and self.stream:
+            raise ValueError("force_bad works only for JSON answers, not with stream")
         for i, turn in enumerate(self.history):
             expected = "user" if i % 2 == 0 else "assistant"
             if turn.role != expected:
@@ -81,8 +95,9 @@ class AskRequest(BaseModel):
             raise ValueError(f"history is longer than {MAX_HISTORY_CHARS} characters")
         return self
 
-    def messages(self) -> list[dict]:
-        return [t.model_dump() for t in self.history] + [{"role": "user", "content": self.question}]
+    def messages(self, extra_instruction: str | None = None) -> list[dict]:
+        question = self.question if extra_instruction is None else f"{self.question}\n\n{extra_instruction}"
+        return [t.model_dump() for t in self.history] + [{"role": "user", "content": question}]
 
 
 class StructuredAnswer(BaseModel):
@@ -120,6 +135,10 @@ class AnswerStats(BaseModel):
 
 class AskResponse(AnswerStats):
     answer: StructuredAnswer
+    attempts: int = Field(description="Calls to Claude it took to get a valid answer (tokens and cost cover all of them).")
+    validation_errors: list[str] = Field(
+        description="Why each rejected attempt failed validation; empty when the first answer was valid."
+    )
 
 
 @cache
@@ -171,21 +190,29 @@ async def open_stream(stack: AsyncExitStack, messages: list[dict], output_format
         raise HTTPException(502, "Could not reach the Anthropic API.") from e
 
 
-def answer_stats(endpoint: str, final, started: float) -> dict:
-    """Model, token counts, latency and estimated cost of a finished answer, logged as well."""
-    usage = usage_summary(final.usage)
+def answer_stats(endpoint: str, finals: list, started: float) -> dict:
+    """Model, token counts, latency and estimated cost of a finished answer, logged as well.
+
+    `finals` holds every message the answer took (more than one after a
+    validation retry); tokens and cost are summed, and `model` is the last one's.
+    """
+    usages = [usage_summary(f.usage) for f in finals]
+    usage = {key: sum(u[key] for u in usages) for key in usages[0]}
+    costs_usd = [estimate_cost_usd(f.usage, f.model) for f in finals]
+    final = finals[-1]
     stats = {
         "model": final.model,
         "tokens_used": sum(usage.values()),
         "usage": usage,
         "latency_ms": round((time.perf_counter() - started) * 1000),
-        "cost_usd": estimate_cost_usd(final.usage, final.model),
+        "cost_usd": None if None in costs_usd else round(sum(costs_usd), 6),
     }
     logger.info(
-        "%s model=%s stop_reason=%s input_tokens=%d output_tokens=%d latency_ms=%d cost_usd=%s",
+        "%s model=%s stop_reason=%s attempts=%d input_tokens=%d output_tokens=%d latency_ms=%d cost_usd=%s",
         endpoint,
         stats["model"],
         final.stop_reason,
+        len(finals),
         stats["usage"]["input_tokens"],
         stats["usage"]["output_tokens"],
         stats["latency_ms"],
@@ -218,7 +245,7 @@ async def stream_answer(stack: AsyncExitStack, stream, started: float) -> AsyncI
             yield sse({"type": "error", "message": "The connection to the Anthropic API was lost."})
             return
 
-        stats = answer_stats("/ask stream", final, started)
+        stats = answer_stats("/ask stream", [final], started)
         if final.stop_reason == "refusal":
             yield sse({"type": "error", "message": "The model declined to answer this question."})
         elif final.stop_reason in TRUNCATED_STOP_REASONS:
@@ -276,11 +303,12 @@ async def stream_response(body: AskRequest, started: float) -> StreamingResponse
     )
 
 
-async def json_response(body: AskRequest, started: float) -> dict:
+async def final_message(messages: list[dict], output_format: dict | None):
+    """One complete Claude message, with API errors turned into HTTP errors."""
     async with AsyncExitStack() as stack:
-        stream = await open_stream(stack, body.messages(), output_format=STRUCTURED_FORMAT)
+        stream = await open_stream(stack, messages, output_format=output_format)
         try:
-            final = await stream.get_final_message()
+            return await stream.get_final_message()
         except anthropic.APIStatusError as e:
             logger.error("Anthropic API error mid-stream %s: %s", e.status_code, e)
             raise HTTPException(502, f"The Anthropic API returned an error ({e.status_code}).") from e
@@ -288,15 +316,47 @@ async def json_response(body: AskRequest, started: float) -> dict:
             logger.error("Anthropic stream failed: %s", type(e).__name__)
             raise HTTPException(502, "The connection to the Anthropic API was lost.") from e
 
-    stats = answer_stats("/ask json", final, started)
-    if final.stop_reason == "refusal":
-        raise HTTPException(422, "The model declined to answer this question.")
-    if final.stop_reason in TRUNCATED_STOP_REASONS:
-        raise HTTPException(502, "The answer was cut off before it finished.")
-    text = "".join(block.text for block in final.content if block.type == "text")
-    try:
-        answer = StructuredAnswer.model_validate_json(text)
-    except ValidationError as e:
-        logger.error("/ask JSON output failed validation (%d errors)", e.error_count())
-        raise HTTPException(502, "Claude's answer didn't match the expected format.") from e
-    return {"answer": answer, **stats}
+
+def describe_errors(e: ValidationError) -> list[str]:
+    """Readable validation errors, such as "confidence: Input should be 'low', 'medium' or 'high'"."""
+    return [
+        f"{'.'.join(str(part) for part in err['loc'])}: {err['msg']}" if err["loc"] else err["msg"]
+        for err in e.errors(include_url=False)
+    ]
+
+
+async def json_response(body: AskRequest, started: float) -> dict:
+    """Ask for a structured answer and validate it, retrying once if it's malformed.
+
+    Validation is the guardrail: an answer that doesn't match StructuredAnswer
+    never reaches the caller. With `force_bad`, the first attempt is asked for
+    a malformed answer on purpose, to show the guardrail catching it.
+    """
+    finals = []
+    validation_errors: list[str] = []
+    answer = None
+    for attempt in range(1 + VALIDATION_RETRIES):
+        sabotage = body.force_bad and attempt == 0
+        final = await final_message(
+            body.messages(BAD_OUTPUT_INSTRUCTION if sabotage else None),
+            None if sabotage else STRUCTURED_FORMAT,
+        )
+        finals.append(final)
+        if final.stop_reason == "refusal":
+            answer_stats("/ask json", finals, started)
+            raise HTTPException(422, "The model declined to answer this question.")
+        if final.stop_reason in TRUNCATED_STOP_REASONS:
+            answer_stats("/ask json", finals, started)
+            raise HTTPException(502, "The answer was cut off before it finished.")
+        text = "".join(block.text for block in final.content if block.type == "text")
+        try:
+            answer = StructuredAnswer.model_validate_json(text)
+            break
+        except ValidationError as e:
+            logger.warning("/ask attempt %d failed validation (%d errors)", attempt + 1, e.error_count())
+            validation_errors.extend(f"attempt {attempt + 1}: {msg}" for msg in describe_errors(e))
+
+    stats = answer_stats("/ask json", finals, started)
+    if answer is None:
+        raise HTTPException(502, "Claude's answer didn't match the expected format, even after a retry.")
+    return {"answer": answer, **stats, "attempts": len(finals), "validation_errors": validation_errors}

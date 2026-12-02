@@ -50,6 +50,10 @@ st.caption("Each question goes to `POST /ask`, which returns a structured answer
 
 with st.form("ask"):
     question = st.text_area("Question", "What is retrieval-augmented generation, in two sentences?", height=110)
+    force_bad = st.checkbox(
+        "Guardrail demo (force_bad)",
+        help="The first attempt asks Claude for malformed output; validation rejects it and the API retries.",
+    )
     submitted = st.form_submit_button("Ask", type="primary")
 
 if submitted:
@@ -58,12 +62,19 @@ if submitted:
         st.stop()
 
     with st.spinner("Asking Claude…"):
-        status, body = call("POST", f"{api_url}/ask", json={"question": question}, timeout=ASK_TIMEOUT_SECONDS)
+        status, body = call("POST", f"{api_url}/ask", json={"question": question, "force_bad": force_bad}, timeout=ASK_TIMEOUT_SECONDS)
 
     if status != 200 or not isinstance(body, dict):
         detail = body.get("detail", body) if isinstance(body, dict) else body
         st.error(detail if status is None else f"HTTP {status}: {detail}")
         st.stop()
+
+    if body.get("validation_errors"):
+        st.warning(
+            f"Guardrail: validation rejected a malformed answer, and the retry passed "
+            f"({body['attempts']} attempts).\n\n"
+            + "\n".join(f"- `{err}`" for err in body["validation_errors"])
+        )
 
     answer = body["answer"]
     st.subheader("Answer")

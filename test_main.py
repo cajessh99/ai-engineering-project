@@ -79,11 +79,14 @@ class FakeMessages:
             input_tokens=1_000, output_tokens=500, cache_creation_input_tokens=0, cache_read_input_tokens=0
         )
         self.last_stream = None
+        # Answers for successive calls, used before final_text (for retries).
+        self.final_texts = []
 
     def stream(self, **kwargs):
         self.calls.append(kwargs)
+        final_text = self.final_texts.pop(0) if self.final_texts else self.final_text
         self.last_stream = FakeStream(
-            self.chunks, self.stop_reason, self.error_after, self.final_text, self.usage, self.model
+            self.chunks, self.stop_reason, self.error_after, final_text, self.usage, self.model
         )
         return FakeStreamManager(self.last_stream, self.open_error)
 
@@ -425,6 +428,58 @@ def test_json_rejects_output_that_fails_validation(fake_claude, final_text):
 
     assert r.status_code == 502
     assert "expected format" in r.json()["detail"]
+    assert len(fake_claude.calls) == 2  # the first answer and one retry
+
+
+def test_json_retries_once_after_a_malformed_answer(fake_claude):
+    fake_claude.final_texts = ['{"answer": "x", "confidence": "certain", "sources_needed": false}']
+    fake_claude.final_text = json.dumps(STRUCTURED)
+
+    r = client.post("/ask", json={"question": "hi"})
+
+    assert r.status_code == 200
+    body = r.json()
+    assert body["answer"] == STRUCTURED
+    assert body["attempts"] == 2
+    assert body["validation_errors"] == ["attempt 1: confidence: Input should be 'low', 'medium' or 'high'"]
+    # Tokens and cost cover both calls.
+    assert body["tokens_used"] == 3_000
+    assert body["cost_usd"] == pytest.approx(0.0007)
+
+
+def test_json_valid_first_answer_takes_one_attempt(fake_claude):
+    fake_claude.final_text = json.dumps(STRUCTURED)
+
+    body = client.post("/ask", json={"question": "hi"}).json()
+
+    assert body["attempts"] == 1
+    assert body["validation_errors"] == []
+    assert len(fake_claude.calls) == 1
+
+
+def test_force_bad_first_attempt_drops_the_schema_and_asks_for_bad_output(fake_claude):
+    fake_claude.final_texts = ['{"answer": "x", "confidence": "very high", "sources_needed": false}']
+    fake_claude.final_text = json.dumps(STRUCTURED)
+
+    r = client.post("/ask", json={"question": "What is RAG?", "force_bad": True})
+
+    assert r.status_code == 200
+    body = r.json()
+    assert body["answer"] == STRUCTURED
+    assert body["attempts"] == 2
+    assert body["validation_errors"][0].startswith("attempt 1: confidence:")
+    bad, good = fake_claude.calls
+    assert "format" not in bad["output_config"]
+    assert bad["messages"][-1]["content"] == "What is RAG?\n\n" + main.BAD_OUTPUT_INSTRUCTION
+    assert good["output_config"]["format"]["type"] == "json_schema"
+    assert good["messages"][-1]["content"] == "What is RAG?"
+
+
+def test_force_bad_is_rejected_with_stream(fake_claude):
+    r = client.post("/ask", json={"question": "hi", "stream": True, "force_bad": True})
+
+    assert r.status_code == 422
+    assert fake_claude.calls == []
 
 
 def test_json_refusal_returns_422(fake_claude):

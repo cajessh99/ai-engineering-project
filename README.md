@@ -114,7 +114,7 @@ take a minute.
 | ------ | --------- | ----------------------------------------- |
 | GET    | `/`       | `{"message": "Hello, world!"}`            |
 | GET    | `/health` | `{"status": "ok"}`                        |
-| POST   | `/ask`    | Claude's answer to `{"question": "...", "history": [...], "stream": false}` |
+| POST   | `/ask`    | Claude's answer to `{"question": "...", "history": [...], "stream": false, "force_bad": false}` |
 
 `history` is optional: earlier turns of the conversation, oldest first, alternating
 `{"role": "user", "content": "..."}` and `{"role": "assistant", "content": "..."}`.
@@ -138,12 +138,34 @@ with Pydantic, so `answer` always has the same fields:
   "cost_usd": 0.000055,
   "model": "claude-haiku-5-5",
   "usage": {"input_tokens": 120, "output_tokens": 85, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0},
-  "latency_ms": 3400
+  "latency_ms": 3400,
+  "attempts": 1,
+  "validation_errors": []
 }
 ```
 
 `confidence` is `low`, `medium` or `high`. If Claude declines, `/ask` returns 422; a
-cut-off answer or one that fails validation returns 502.
+cut-off answer returns 502.
+
+#### Validation guardrail
+
+Every JSON answer is validated against `StructuredAnswer` before it's returned. An answer
+that fails is rejected and requested once more; if the retry also fails, `/ask` returns 502,
+so a malformed answer never reaches the caller. `attempts` says how many calls it took,
+`validation_errors` lists what each rejected attempt got wrong, and `tokens_used` and
+`cost_usd` cover every attempt.
+
+To see it work, send `"force_bad": true` (JSON mode only). The first attempt drops the
+schema and asks Claude to set `confidence` to `"very high"`, which validation rejects;
+the retry returns a valid answer:
+
+```bash
+curl -s -X POST https://<your-ask-api>.onrender.com/ask \
+  -H "Content-Type: application/json" \
+  -d '{"question": "What is RAG in one sentence?", "force_bad": true}' | python -m json.tool
+```
+
+The Streamlit page has a **Guardrail demo (force_bad)** checkbox that does the same.
 
 ```powershell
 curl.exe http://127.0.0.1:8000/ask -H "Content-Type: application/json" -d '{\"question\": \"What is FastAPI?\"}'
