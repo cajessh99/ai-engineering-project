@@ -103,7 +103,13 @@ class AskRequest(BaseModel):
 class StructuredAnswer(BaseModel):
     """An answer to the user's question."""  # Sent to Claude as part of the schema.
 
-    answer: str = Field(description="The answer to the question, in plain prose.")
+    answer: str = Field(
+        description=(
+            "The answer to the question, in Markdown. When the question asks for a list, tips or "
+            "the steps of a process, or when numbering makes the answer clearer, use a numbered list "
+            "with each item on its own line (1., 2., 3.). Otherwise write plain paragraphs."
+        )
+    )
     confidence: Literal["low", "medium", "high"] = Field(
         description="How confident you are that the answer is correct and complete."
     )

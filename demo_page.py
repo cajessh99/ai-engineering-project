@@ -34,20 +34,13 @@ def call(method: str, url: str, **kwargs) -> tuple[int | None, dict | str]:
         return r.status_code, r.text
 
 
-# Characters Markdown treats specially; each is backslash-escaped in answers.
-MARKDOWN_CHARS = set("\\`*_{}[]()<>#+-.!|$~=:")
+def without_math(text: str) -> str:
+    """Escape dollar signs so Streamlit doesn't render "$5 or $10" as math.
 
-
-def as_plain_text(text: str) -> str:
-    """Escape Markdown so an answer shows exactly as written.
-
-    The answer is plain prose, but Streamlit renders strings as Markdown: an
-    answer starting "1) ..." became a numbered list, and "$5 or $10" would
-    render as math. Escaping every Markdown character shows it as written;
-    the trailing double spaces keep the answer's own line breaks.
+    Answers are Markdown (numbered lists for steps and tips), so everything
+    else is left for Streamlit to format.
     """
-    escaped = "".join(f"\\{ch}" if ch in MARKDOWN_CHARS else ch for ch in text)
-    return escaped.replace("\n", "  \n")
+    return text.replace("$", "\\$")
 
 
 with st.sidebar:
@@ -94,7 +87,7 @@ if submitted:
 
     answer = body["answer"]
     st.subheader("Answer")
-    st.markdown(as_plain_text(answer["answer"]))
+    st.markdown(without_math(answer["answer"]))
     st.caption(
         f"Confidence: **{answer['confidence']}** · "
         + ("Worth checking against a source" if answer["sources_needed"] else "No sources needed")

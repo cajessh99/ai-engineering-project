@@ -197,7 +197,7 @@ Pydantic, so `answer` always has the same fields:
 
 | Field | Meaning |
 | --- | --- |
-| `answer` | `answer` (text), `confidence` (`low`, `medium` or `high`) and `sources_needed` |
+| `answer` | `answer` (Markdown text, with a numbered list for steps or tips), `confidence` (`low`, `medium` or `high`) and `sources_needed` |
 | `tokens_used` | Input, cached input and output tokens, across all attempts |
 | `cost_usd` | Estimated cost from the prices in `costs.py`; `null` for a model with no listed price |
 | `model` | The model that answered |
