@@ -1,12 +1,29 @@
 # AI Engineering Project
 
-A FastAPI backend with a `/ask` endpoint that streams answers from Claude, and a Next.js chat frontend (`frontend/`) styled after the Claude app.
+This repository holds the **Week 1 assignment**: a FastAPI service with an `/ask` endpoint
+that answers questions with Claude (Anthropic), returning a structured answer with its token
+count and cost. A Streamlit page and a Next.js chat UI sit in front of it, and it deploys to
+Render. The capstone project for later in the course is described in [PROJECT.md](PROJECT.md).
+
+**Live:** API at https://ask-api-tyer.onrender.com · Streamlit page at https://ask-demo.onrender.com
+
+| File | What it is |
+| --- | --- |
+| `main.py` | The FastAPI app: `/ask`, `/health`, structured output, validation guardrail |
+| `costs.py` | Per-model prices and the cost estimate |
+| `demo_page.py` | Streamlit page that calls `/ask` |
+| `frontend/` | Next.js chat UI with streaming answers |
+| `test_main.py` | Tests, using a fake Claude client |
+| `render.yaml` | Render Blueprint for the API and the Streamlit page |
+| `MODEL_CHOICE.md` | Why the API uses Claude Haiku 5.5 |
 
 ## Setup
 
-Requires Python 3.11+. These commands are for PowerShell on Windows.
+You need Python 3.13, Git, and an Anthropic API key from https://console.anthropic.com.
+Node.js 20+ is needed only for the chat UI. The commands below are for PowerShell on Windows
+unless marked otherwise.
 
-1. Clone the repository and move into it:
+1. Clone the repository:
 
    ```powershell
    git clone https://github.com/cajessh99/ai-engineering-project.git
@@ -23,59 +40,91 @@ Requires Python 3.11+. These commands are for PowerShell on Windows.
    If activation fails with "running scripts is disabled", run
    `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once, then try again.
 
-3. Install dependencies:
+3. Install the dependencies (the second file is for the Streamlit page):
 
    ```powershell
    pip install -r requirements.txt
+   pip install -r requirements-ui.txt
    ```
 
-4. Copy `.env.example` to `.env` and add your Anthropic API key
-   (get one at https://console.anthropic.com):
+4. Copy `.env.example` to `.env` and add your key:
 
    ```
    ANTHROPIC_API_KEY=sk-ant-...
    ```
 
-   `.env` is gitignored, so the key never gets committed.
+   `.env` is gitignored, so the key is never committed. Check with `git status`: `.env`
+   should not appear.
 
-5. Install the frontend's dependencies (requires Node.js 20+):
+5. Optional, for the chat UI:
 
    ```powershell
    cd frontend
    npm install
    ```
 
-   The frontend needs no secrets. It calls the backend at `http://127.0.0.1:8000`;
-   to change that, copy `frontend/.env.example` to `frontend/.env.local` and edit
-   `NEXT_PUBLIC_API_URL`.
+   The frontend needs no secrets. It calls the API at `http://127.0.0.1:8000`; to change
+   that, copy `frontend/.env.example` to `frontend/.env.local` and edit `NEXT_PUBLIC_API_URL`.
 
-## Run
+## Run locally
 
-Start the backend and the frontend in two terminals:
+Start the API (keep this terminal open):
 
 ```powershell
 uvicorn main:app --reload
 ```
 
-```powershell
-cd frontend
-npm run dev
+It runs at http://127.0.0.1:8000, with interactive docs at http://127.0.0.1:8000/docs.
+Then, in a second terminal, start either UI:
+
+| UI | Command | Opens at |
+| --- | --- | --- |
+| Streamlit page | `streamlit run demo_page.py` | http://localhost:8501 |
+| Chat UI | `cd frontend; npm run dev` | http://localhost:3000 |
+
+The Streamlit page calls `http://127.0.0.1:8000` by default. To point it at another API,
+set `API_URL` or change the URL in the page's sidebar.
+
+## Try it with curl
+
+Set `API` to the local or the live URL, then run the requests. Each `/ask` request is a
+real, paid Claude call (a fraction of a cent).
+
+**Git Bash** (or macOS/Linux):
+
+```bash
+API=http://127.0.0.1:8000            # or https://ask-api-tyer.onrender.com
+
+# Health check
+curl -s $API/health
+
+# A JSON answer with answer, tokens_used and cost_usd
+curl -s -X POST $API/ask \
+  -H "Content-Type: application/json" \
+  -d '{"question": "What is RAG in one sentence?"}' | python -m json.tool
+
+# Guardrail demo: the first answer is malformed on purpose, validation catches it, the retry passes
+curl -s -X POST $API/ask \
+  -H "Content-Type: application/json" \
+  -d '{"question": "What is RAG in one sentence?", "force_bad": true}' | python -m json.tool
+
+# Streaming answer, printed as events arrive
+curl -N -X POST $API/ask \
+  -H "Content-Type: application/json" \
+  -d '{"question": "What is RAG in one sentence?", "stream": true}'
 ```
 
-Open http://localhost:3000 to chat. The API runs at http://127.0.0.1:8000, with interactive docs at http://127.0.0.1:8000/docs.
-
-### Streamlit demo page
-
-`demo_page.py` is a small Streamlit page that sends questions to `POST /ask` and shows
-the structured answer with its token count, cost and latency. With the API running:
+**PowerShell** uses `curl.exe` (plain `curl` can be an alias for a different command),
+one line per request, with the quotes inside the JSON escaped:
 
 ```powershell
-pip install -r requirements-ui.txt
-streamlit run demo_page.py
-```
+$API = "http://127.0.0.1:8000"       # or https://ask-api-tyer.onrender.com
 
-It opens at http://localhost:8501. To point it at the deployed API, set `API_URL`
-(or change the URL in the page's sidebar).
+curl.exe -s "$API/health"
+curl.exe -s -X POST "$API/ask" -H "Content-Type: application/json" -d '{\"question\": \"What is RAG in one sentence?\"}'
+curl.exe -s -X POST "$API/ask" -H "Content-Type: application/json" -d '{\"question\": \"What is RAG in one sentence?\", \"force_bad\": true}'
+curl.exe -N -X POST "$API/ask" -H "Content-Type: application/json" -d '{\"question\": \"What is RAG in one sentence?\", \"stream\": true}'
+```
 
 ## Test
 
@@ -84,121 +133,122 @@ pytest
 cd frontend; npm run lint; npm run build
 ```
 
-The tests use a fake Claude client, so they run offline and don't need an API key.
+The tests use a fake Claude client, so they run offline, cost nothing and need no API key.
 
 ## Deploy to Render
 
-`render.yaml` is a Render Blueprint for two free web services: `ask-api` (the FastAPI
-backend) and `ask-demo` (the Streamlit page). The Python version comes from `.python-version`.
+`render.yaml` is a Render Blueprint for two free web services: `ask-api` (the FastAPI app)
+and `ask-demo` (the Streamlit page). The Python version comes from `.python-version`.
 
-1. Push this repository to GitHub.
+1. Push the repository to GitHub.
 2. In the Render dashboard, choose **New > Blueprint** and pick the repository.
 3. When Render asks for the values marked `sync: false`, enter:
-   - `ANTHROPIC_API_KEY` for `ask-api`: your Anthropic API key. It is stored in Render's
+   - `ANTHROPIC_API_KEY` for `ask-api`: your Anthropic API key. It's stored in Render's
      environment variables, never in the repository.
-   - `API_URL` for `ask-demo`: the `ask-api` service's URL, such as `https://ask-api.onrender.com`.
-     If you don't know it yet, leave it blank, deploy, then set it under the service's
-     **Environment** tab once `ask-api` shows its URL.
-4. Check the live API:
+   - `API_URL` for `ask-demo`: the `ask-api` service's URL, such as
+     `https://ask-api-tyer.onrender.com`. If you don't know it yet, leave it blank, deploy,
+     then add it under the `ask-demo` service's **Environment** tab once `ask-api` shows
+     its URL. Saving it redeploys the page.
+4. Wait for both services to show **Live**, then run the curl requests above with `API`
+   set to the live URL.
 
-   ```powershell
-   curl.exe https://<your-ask-api>.onrender.com/ask -H "Content-Type: application/json" -d '{\"question\": \"What is FastAPI?\"}'
-   ```
+Every push to `main` redeploys both services, which takes a few minutes. Free services
+sleep after about 15 minutes idle, so the first request after a pause can take up to a
+minute.
 
-Free services sleep after about 15 minutes idle, so the first request after a pause can
-take a minute.
+## API reference
 
-## Endpoints
+| Method | Path | Returns |
+| --- | --- | --- |
+| GET | `/` | `{"message": "Hello, world!"}` |
+| GET | `/health` | `{"status": "ok"}` |
+| POST | `/ask` | Claude's answer to a question |
 
-| Method | Path      | Returns                                   |
-| ------ | --------- | ----------------------------------------- |
-| GET    | `/`       | `{"message": "Hello, world!"}`            |
-| GET    | `/health` | `{"status": "ok"}`                        |
-| POST   | `/ask`    | Claude's answer to `{"question": "...", "history": [...], "stream": false, "force_bad": false}` |
+### `/ask` request
 
-`history` is optional: earlier turns of the conversation, oldest first, alternating
-`{"role": "user", "content": "..."}` and `{"role": "assistant", "content": "..."}`.
+| Field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `question` | string, 1–4000 characters | required | The question |
+| `history` | list of turns | `[]` | Earlier turns, oldest first, alternating `{"role": "user", "content": "..."}` and `{"role": "assistant", "content": "..."}` |
+| `stream` | boolean | `false` | Stream the answer as server-sent events (the chat UI uses this) |
+| `force_bad` | boolean | `false` | Guardrail demo, JSON mode only (see below) |
 
-`stream` is optional. By default `/ask` returns one JSON answer; with `"stream": true`
-(which the chat frontend sends) it streams the answer as server-sent events.
+### JSON response (the default)
 
-### JSON answers (the default)
-
-Claude's output is constrained to a JSON schema (structured outputs), then validated
-with Pydantic, so `answer` always has the same fields:
+Claude's output is constrained to a JSON schema (structured outputs), then validated with
+Pydantic, so `answer` always has the same fields:
 
 ```json
 {
   "answer": {
-    "answer": "FastAPI is a Python web framework for building APIs.",
+    "answer": "RAG (Retrieval-Augmented Generation) is a technique where a language model retrieves relevant information from an external source and uses it to generate grounded answers.",
     "confidence": "high",
     "sources_needed": false
   },
-  "tokens_used": 205,
-  "cost_usd": 0.000055,
+  "tokens_used": 511,
+  "cost_usd": 0.000087,
   "model": "claude-haiku-5-5",
-  "usage": {"input_tokens": 120, "output_tokens": 85, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0},
-  "latency_ms": 3400,
+  "usage": {"input_tokens": 420, "output_tokens": 91, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0},
+  "latency_ms": 1980,
   "attempts": 1,
   "validation_errors": []
 }
 ```
 
-`confidence` is `low`, `medium` or `high`. If Claude declines, `/ask` returns 422; a
-cut-off answer returns 502.
+| Field | Meaning |
+| --- | --- |
+| `answer` | `answer` (text), `confidence` (`low`, `medium` or `high`) and `sources_needed` |
+| `tokens_used` | Input, cached input and output tokens, across all attempts |
+| `cost_usd` | Estimated cost from the prices in `costs.py`; `null` for a model with no listed price |
+| `model` | The model that answered |
+| `usage` | The token breakdown behind `tokens_used` |
+| `latency_ms` | Time from request to finished answer |
+| `attempts` | Calls to Claude it took to get a valid answer |
+| `validation_errors` | What each rejected attempt got wrong; empty when the first answer was valid |
 
-#### Validation guardrail
+### Validation guardrail
 
-Every JSON answer is validated against `StructuredAnswer` before it's returned. An answer
-that fails is rejected and requested once more; if the retry also fails, `/ask` returns 502,
-so a malformed answer never reaches the caller. `attempts` says how many calls it took,
-`validation_errors` lists what each rejected attempt got wrong, and `tokens_used` and
-`cost_usd` cover every attempt.
+Every JSON answer is validated against the `StructuredAnswer` schema before it's returned.
+An answer that fails is rejected and requested once more. If the retry also fails, `/ask`
+returns 502, so a malformed answer never reaches the caller.
 
-To see it work, send `"force_bad": true` (JSON mode only). The first attempt drops the
-schema and asks Claude to set `confidence` to `"very high"`, which validation rejects;
-the retry returns a valid answer:
+With `"force_bad": true`, the first attempt drops the schema and asks Claude to set
+`confidence` to `"very high"`, which isn't an allowed value. Validation rejects it, and the
+retry returns a valid answer:
 
-```bash
-curl -s -X POST https://<your-ask-api>.onrender.com/ask \
-  -H "Content-Type: application/json" \
-  -d '{"question": "What is RAG in one sentence?", "force_bad": true}' | python -m json.tool
+```json
+"attempts": 2,
+"validation_errors": ["attempt 1: confidence: Input should be 'low', 'medium' or 'high'"]
 ```
 
-The Streamlit page has a **Guardrail demo (force_bad)** checkbox that does the same.
+The Streamlit page has a **Guardrail demo (force_bad)** checkbox that does the same and
+shows the caught error above the answer.
 
-```powershell
-curl.exe http://127.0.0.1:8000/ask -H "Content-Type: application/json" -d '{\"question\": \"What is FastAPI?\"}'
-```
+### Streaming response
 
-### Streaming answers
+With `"stream": true`, `/ask` responds with `text/event-stream`. Each event is a JSON object
+on a `data:` line:
 
-With `"stream": true`, `/ask` responds with `text/event-stream`. Each event is a JSON
-object on a `data:` line:
-
-| Event                                   | Meaning                                    |
-| --------------------------------------- | ------------------------------------------ |
-| `{"type": "text", "text": "..."}`       | The next piece of the answer               |
+| Event | Meaning |
+| --- | --- |
+| `{"type": "text", "text": "..."}` | The next piece of the answer |
 | `{"type": "done", "tokens_used": ..., "cost_usd": ..., ...}` | The answer is complete, with the same usage fields as a JSON answer |
-| `{"type": "error", "message": "..."}`   | The answer failed or was cut off partway   |
+| `{"type": "error", "message": "..."}` | The answer failed or was cut off partway |
 
-Example (`curl.exe -N` prints events as they arrive):
+### Errors
 
-```powershell
-curl.exe -N http://127.0.0.1:8000/ask -H "Content-Type: application/json" -d '{\"question\": \"What is FastAPI?\", \"stream\": true}'
-```
+Errors come back as an HTTP status with a `detail` message:
 
-In both modes, errors before the answer starts (invalid input, missing or bad API key,
-rate limits) come back as ordinary HTTP errors with a `detail` message.
+| Status | When |
+| --- | --- |
+| 422 | Invalid request (for example an empty question, or `force_bad` with `stream`), or Claude declined to answer |
+| 429 | Rate limited by the Anthropic API |
+| 500 | No API key set, or the key is invalid |
+| 502 | The Anthropic API failed, the answer was cut off, or it failed validation twice |
 
-### Usage and cost
+## Model and cost
 
-Every answer reports `tokens_used` (input, cached input and output tokens together),
-the breakdown in `usage`, the `model` that answered,
-`latency_ms` from request to finished answer, and `cost_usd`. The cost is an estimate
-from the per-model prices in `costs.py`, at standard API rates; it is `null` for a model
-with no price listed there. The chat shows these under each answer (hover for the
-breakdown), and the backend logs them for every request, without the question or answer text.
-
-Each request uses a small amount of paid Anthropic API usage. The API uses Claude Haiku 5.5;
-[MODEL_CHOICE.md](MODEL_CHOICE.md) explains why.
+The API uses Claude Haiku 5.5, the lowest-cost Claude model, at about $0.0001 per question
+and the same latency as Sonnet 5.5. [MODEL_CHOICE.md](MODEL_CHOICE.md) compares the options
+and covers the risks. The backend logs the model, tokens, latency and cost of every request,
+never the question or answer text.
