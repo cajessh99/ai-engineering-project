@@ -12,11 +12,12 @@ Render. The capstone project for later in the course is described in [PROJECT.md
 | `main.py` | The FastAPI app: `/ask` (with retrieval), `/ingest`, `/health`, structured output, validation guardrail |
 | `vector_store.py` | Chunking, embeddings and the vector store behind `/ingest`: Pinecone or Chroma |
 | `costs.py` | Per-model prices and the cost estimate |
-| `demo_page.py` | Streamlit page that calls `/ask` |
+| `demo_page.py` | Streamlit page: ingest a document with `/ingest`, ask with `/ask`, see citations or the refusal |
 | `frontend/` | Next.js chat UI with streaming answers |
 | `test_main.py` | Tests for `/ask`, using a fake Claude client and a fake vector store |
 | `test_ingest.py` | Tests for `/ingest`, chunking and the Chroma store, using a fake embedder |
 | `test_pinecone_store.py` | Tests for the Pinecone store and `/health/vector-store`, using fake Pinecone and OpenAI clients |
+| `test_demo_page.py` | Tests for the Streamlit page, using Streamlit's AppTest and a fake `requests` |
 | `render.yaml` | Render Blueprint for the API and the Streamlit page |
 | `MODEL_CHOICE.md` | Why the API uses Claude Haiku 5.5 |
 
@@ -86,7 +87,17 @@ Then, in a second terminal, start either UI:
 | Chat UI | `cd frontend; npm run dev` | http://localhost:3000 |
 
 The Streamlit page calls `http://127.0.0.1:8000` by default. To point it at another API,
-set `API_URL` or change the URL in the page's sidebar.
+set `API_URL` or change the URL in the page's sidebar. For the live API on Render:
+
+```powershell
+$env:API_URL = "https://ask-api-tyer.onrender.com"; .venv\Scripts\python.exe -m streamlit run demo_page.py
+```
+
+The page has two tabs. **Ask** sends a question to `/ask` and shows the answer with a
+green "Grounded answer" banner and its `Sources:`, or a yellow "Refused" banner when the
+docs don't cover the question, plus the retrieved chunks with the cited ones ticked.
+**Ingest a document** sends a `document_id` and text to `/ingest`. The page only calls
+the API: chunking, retrieval and generation all happen there, and it needs no keys.
 
 ## Try it with curl
 
