@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import re
 import time
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack
@@ -66,11 +67,18 @@ GROUNDING_TEMPLATE = """Answer using ONLY the context below.
 If the context does not contain the answer, say:
 "{insufficient}"
 Cite the document_id of each chunk you used.
+End every answer with a last line listing the chunks you used:
+Sources: <document_id>:<chunk>, <document_id>:<chunk>
+If you used no chunks, end with:
+Sources: none
 
 Context:
 {retrieved_chunks}
 
 Question: {question}"""
+# A "Sources:" line Claude wrote at the end of a JSON answer (with any Markdown bold),
+# replaced by one built from the answer's `sources` field.
+SOURCES_LINE = re.compile(r"^\W*sources\W*:", re.IGNORECASE)
 # Shown as the context when retrieval finds nothing, so Claude says it can't answer.
 NO_CHUNKS_CONTEXT = "(No chunks were retrieved.)"
 
@@ -155,7 +163,8 @@ class StructuredAnswer(BaseModel):
         description=(
             "The answer to the question, in Markdown. When the question asks for a list, tips or "
             "the steps of a process, or when numbering makes the answer clearer, use a numbered list "
-            "with each item on its own line (1., 2., 3.). Otherwise write plain paragraphs."
+            "with each item on its own line (1., 2., 3.). Otherwise write plain paragraphs. "
+            "Leave out the Sources line: list the chunks in `sources` instead."
         )
     )
     confidence: Literal["low", "medium", "high"] = Field(
@@ -164,6 +173,31 @@ class StructuredAnswer(BaseModel):
     sources_needed: bool = Field(
         description="True if the answer makes claims a reader should check against an authoritative source."
     )
+    sources: list[str] = Field(
+        description=(
+            "The document_id:chunk of each context chunk the answer used, e.g. 'handbook:4'. "
+            "Empty when the answer used none, such as when the context doesn't contain the answer."
+        )
+    )
+
+    @model_validator(mode="after")
+    def end_with_sources_line(self):
+        """Make the answer end with exactly one "Sources: ..." line, built from `sources`.
+
+        The schema guarantees `sources` is present, so every JSON answer gets
+        the line even when Claude leaves it out of the text; one Claude wrote
+        itself is replaced, so it never appears twice.
+        """
+        lines = self.answer.rstrip().splitlines()
+        while lines and (not lines[-1].strip() or SOURCES_LINE.match(lines[-1])):
+            lines.pop()
+        self.answer = "\n".join(lines + ["", sources_line(self.sources)]).lstrip("\n")
+        return self
+
+
+def sources_line(sources: list[str]) -> str:
+    """"Sources: a:1, b:2", or "Sources: none" when the list is empty."""
+    return f"Sources: {', '.join(sources) if sources else 'none'}"
 
 
 # Constrains JSON /ask answers to StructuredAnswer's fields. Validated
@@ -434,8 +468,9 @@ async def ask(body: AskRequest):
     The question is embedded and the ASK_RETRIEVE_K (5) closest chunks are
     retrieved from the vector store. They go to Claude inside the grounding
     prompt (GROUNDING_TEMPLATE): answer only from them, cite each chunk's
-    document_id, and say INSUFFICIENT_CONTEXT_ANSWER when they don't answer
-    the question. `retrieved_chunk_ids` lists the chunks used. Only the
+    document_id, say INSUFFICIENT_CONTEXT_ANSWER when they don't answer
+    the question, and end with a "Sources:" line. In JSON answers the line is
+    built from the schema's required `sources` field, so it's always there. `retrieved_chunk_ids` lists the chunks used. Only the
     question is embedded, not the history.
 
     By default the response is JSON: a structured `answer` (Claude's output is

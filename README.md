@@ -214,6 +214,10 @@ Answer using ONLY the context below.
 If the context does not contain the answer, say:
 "I don't have enough information to answer that."
 Cite the document_id of each chunk you used.
+End every answer with a last line listing the chunks you used:
+Sources: <document_id>:<chunk>, <document_id>:<chunk>
+If you used no chunks, end with:
+Sources: none
 
 Context:
 {retrieved_chunks}
@@ -224,6 +228,13 @@ Question: {question}
 Each chunk in `{retrieved_chunks}` is headed `[document_id: <id> | chunk <n>]`, most
 similar first. When retrieval finds nothing, the context reads `(No chunks were
 retrieved.)`, and Claude should give the fixed refusal sentence.
+
+Every answer ends with a `Sources:` line, such as `Sources: doc1_handbook:4,
+doc1_handbook:5`, or `Sources: none` for a refusal. In JSON mode it's guaranteed: the
+output schema requires a `sources` list (the `document_id:chunk` IDs Claude used), and the
+server builds the line from it, replacing any `Sources:` line Claude wrote itself. Claude
+often leaves the line out of short answers when only the prompt asks for it. Streamed
+answers have no schema, so there the prompt alone asks for the line.
 
 ### `/ask` request
 
@@ -242,9 +253,10 @@ Pydantic, so `answer` always has the same fields:
 ```json
 {
   "answer": {
-    "answer": "The AI Product Manager role at example-1 is remote [example-1].",
+    "answer": "The AI Product Manager role at example-1 is remote [example-1].\n\nSources: example-1:0",
     "confidence": "high",
-    "sources_needed": false
+    "sources_needed": false,
+    "sources": ["example-1:0"]
   },
   "tokens_used": 511,
   "cost_usd": 0.000087,
@@ -259,7 +271,7 @@ Pydantic, so `answer` always has the same fields:
 
 | Field | Meaning |
 | --- | --- |
-| `answer` | `answer` (Markdown text, with a numbered list for steps or tips), `confidence` (`low`, `medium` or `high`) and `sources_needed` |
+| `answer` | `answer` (Markdown text, with a numbered list for steps or tips, ending with the `Sources:` line), `confidence` (`low`, `medium` or `high`), `sources_needed`, and `sources` (the `document_id:chunk` IDs the answer used) |
 | `tokens_used` | Input, cached input and output tokens, across all attempts |
 | `cost_usd` | Estimated cost from the prices in `costs.py`; `null` for a model with no listed price |
 | `model` | The model that answered |

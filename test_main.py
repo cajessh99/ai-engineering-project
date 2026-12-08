@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import anthropic
 import httpx2
 import pytest
+from pydantic import ValidationError
 from fastapi.testclient import TestClient
 
 import costs
@@ -421,7 +422,12 @@ def test_cost_is_unknown_for_unpriced_model():
 
 # ---------- /ask JSON (the default) ----------
 
-STRUCTURED = {"answer": "A Python web framework.", "confidence": "high", "sources_needed": False}
+STRUCTURED = {
+    "answer": "Acme's AI PM role is fully remote [acme-ai-pm].\n\nSources: acme-ai-pm:0",
+    "confidence": "high",
+    "sources_needed": False,
+    "sources": ["acme-ai-pm:0"],
+}
 
 
 def test_json_returns_validated_answer_and_stats(fake_claude):
@@ -440,7 +446,7 @@ def test_json_returns_validated_answer_and_stats(fake_claude):
     assert sent["output_config"]["effort"] == main.EFFORT
     assert sent["output_config"]["format"]["type"] == "json_schema"
     schema = sent["output_config"]["format"]["schema"]
-    assert set(schema["required"]) == {"answer", "confidence", "sources_needed"}
+    assert set(schema["required"]) == {"answer", "confidence", "sources_needed", "sources"}
     assert schema["additionalProperties"] is False
     assert fake_claude.last_stream.closed
 
@@ -472,7 +478,7 @@ def test_json_rejects_output_that_fails_validation(fake_claude, final_text):
 
 
 def test_json_retries_once_after_a_malformed_answer(fake_claude):
-    fake_claude.final_texts = ['{"answer": "x", "confidence": "certain", "sources_needed": false}']
+    fake_claude.final_texts = ['{"answer": "x", "confidence": "certain", "sources_needed": false, "sources": []}']
     fake_claude.final_text = json.dumps(STRUCTURED)
 
     r = client.post("/ask", json={"question": "hi"})
@@ -498,7 +504,7 @@ def test_json_valid_first_answer_takes_one_attempt(fake_claude):
 
 
 def test_force_bad_first_attempt_drops_the_schema_and_asks_for_bad_output(fake_claude, fake_store):
-    fake_claude.final_texts = ['{"answer": "x", "confidence": "very high", "sources_needed": false}']
+    fake_claude.final_texts = ['{"answer": "x", "confidence": "very high", "sources_needed": false, "sources": []}']
     fake_claude.final_text = json.dumps(STRUCTURED)
 
     r = client.post("/ask", json={"question": "What is RAG?", "force_bad": True})
@@ -660,3 +666,62 @@ def test_invalid_question_is_rejected_before_retrieval(fake_claude, fake_store):
 
     assert r.status_code == 422
     assert fake_store.searches == []
+
+
+# ---------- The Sources: line ----------
+
+
+def answer_with(text, sources):
+    return main.StructuredAnswer(answer=text, confidence="high", sources_needed=False, sources=sources).answer
+
+
+def test_sources_line_is_added_from_the_sources_field():
+    assert answer_with("Up to three days a week.", ["doc1_handbook:5", "doc1_handbook:6"]) == (
+        "Up to three days a week.\n\nSources: doc1_handbook:5, doc1_handbook:6"
+    )
+
+
+def test_refusal_ends_with_sources_none():
+    assert answer_with(main.INSUFFICIENT_CONTEXT_ANSWER, []) == main.INSUFFICIENT_CONTEXT_ANSWER + "\n\nSources: none"
+
+
+@pytest.mark.parametrize(
+    "claudes_line",
+    ["Sources: doc1_handbook:4", "**Sources:** doc1_handbook:4", "sources: none", "Sources:"],
+)
+def test_a_sources_line_claude_wrote_is_replaced_not_repeated(claudes_line):
+    answer = answer_with(f"Up to three days a week.\n\n{claudes_line}\n\n", ["doc1_handbook:5"])
+
+    assert answer == "Up to three days a week.\n\nSources: doc1_handbook:5"
+
+
+def test_sources_mentioned_mid_answer_are_kept():
+    text = "Sources: the handbook says three days.\n\nAsk your manager for more."
+
+    assert answer_with(text, []) == text + "\n\nSources: none"
+
+
+def test_answer_without_sources_fails_validation():
+    with pytest.raises(ValidationError, match="sources"):
+        main.StructuredAnswer.model_validate_json('{"answer": "x", "confidence": "high", "sources_needed": false}')
+
+
+def test_json_response_ends_with_the_sources_line(fake_claude):
+    fake_claude.final_text = json.dumps({**STRUCTURED, "answer": "Fully remote."})
+
+    body = client.post("/ask", json={"question": "Which roles are remote?"}).json()
+
+    assert body["answer"]["answer"] == "Fully remote.\n\nSources: acme-ai-pm:0"
+    assert body["answer"]["sources"] == ["acme-ai-pm:0"]
+    assert body["attempts"] == 1
+
+
+def test_grounding_prompt_requires_a_sources_line(fake_claude):
+    fake_claude.final_text = json.dumps(STRUCTURED)
+
+    client.post("/ask", json={"question": "Which roles are remote?"})
+
+    prompt = fake_claude.calls[0]["messages"][-1]["content"]
+    assert "End every answer with a last line listing the chunks you used:" in prompt
+    assert "Sources: <document_id>:<chunk>, <document_id>:<chunk>" in prompt
+    assert "Sources: none" in prompt
