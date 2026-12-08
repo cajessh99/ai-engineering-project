@@ -9,11 +9,13 @@ Render. The capstone project for later in the course is described in [PROJECT.md
 
 | File | What it is |
 | --- | --- |
-| `main.py` | The FastAPI app: `/ask`, `/health`, structured output, validation guardrail |
+| `main.py` | The FastAPI app: `/ask`, `/ingest`, `/health`, structured output, validation guardrail |
+| `vector_store.py` | Chunking, local embeddings and the Chroma vector store behind `/ingest` |
 | `costs.py` | Per-model prices and the cost estimate |
 | `demo_page.py` | Streamlit page that calls `/ask` |
 | `frontend/` | Next.js chat UI with streaming answers |
-| `test_main.py` | Tests, using a fake Claude client |
+| `test_main.py` | Tests for `/ask`, using a fake Claude client |
+| `test_ingest.py` | Tests for `/ingest` and the vector store, using a fake embedder |
 | `render.yaml` | Render Blueprint for the API and the Streamlit page |
 | `MODEL_CHOICE.md` | Why the API uses Claude Haiku 5.5 |
 
@@ -112,6 +114,9 @@ curl -s -X POST $API/ask \
 curl -N -X POST $API/ask \
   -H "Content-Type: application/json" \
   -d '{"question": "What is RAG in one sentence?", "stream": true}'
+
+# Store a (made-up) job posting in the vector store. Free: no Claude call.
+curl -s -X POST $API/ingest   -H "Content-Type: application/json"   -d '{"documents": [{"id": "example-1", "text": "AI Product Manager. Own the roadmap for LLM features. Remote.", "metadata": {"company": "Example Co"}}]}' | python -m json.tool
 ```
 
 **PowerShell** uses `curl.exe` (plain `curl` can be an alias for a different command),
@@ -124,6 +129,7 @@ curl.exe -s "$API/health"
 curl.exe -s -X POST "$API/ask" -H "Content-Type: application/json" -d '{\"question\": \"What is RAG in one sentence?\"}'
 curl.exe -s -X POST "$API/ask" -H "Content-Type: application/json" -d '{\"question\": \"What is RAG in one sentence?\", \"force_bad\": true}'
 curl.exe -N -X POST "$API/ask" -H "Content-Type: application/json" -d '{\"question\": \"What is RAG in one sentence?\", \"stream\": true}'
+curl.exe -s -X POST "$API/ingest" -H "Content-Type: application/json" -d '{\"documents\": [{\"id\": \"example-1\", \"text\": \"AI Product Manager. Own the roadmap for LLM features. Remote.\"}]}'
 ```
 
 ## Test
@@ -133,7 +139,8 @@ pytest
 cd frontend; npm run lint; npm run build
 ```
 
-The tests use a fake Claude client, so they run offline, cost nothing and need no API key.
+The tests use a fake Claude client and a fake embedder, so they run offline, cost nothing
+and need no API key.
 
 ## Deploy to Render
 
@@ -156,6 +163,10 @@ Every push to `main` redeploys both services, which takes a few minutes. Free se
 sleep after about 15 minutes idle, so the first request after a pause can take up to a
 minute.
 
+The free plan's disk is wiped on every redeploy and restart, so postings sent to `/ingest`
+on Render don't last. Ingest them again after a deploy, or add a Render disk and point
+`CHROMA_DIR` at it.
+
 ## API reference
 
 | Method | Path | Returns |
@@ -163,6 +174,7 @@ minute.
 | GET | `/` | `{"message": "Hello, world!"}` |
 | GET | `/health` | `{"status": "ok"}` |
 | POST | `/ask` | Claude's answer to a question |
+| POST | `/ingest` | Stores documents in the vector store |
 
 ### `/ask` request
 
@@ -245,6 +257,32 @@ Errors come back as an HTTP status with a `detail` message:
 | 429 | Rate limited by the Anthropic API |
 | 500 | No API key set, or the key is invalid |
 | 502 | The Anthropic API failed, the answer was cut off, or it failed validation twice |
+
+### `/ingest`
+
+Splits each document into overlapping chunks of about 150 words, embeds them, and stores
+them with their metadata in a Chroma collection in `chroma_db/` (gitignored; set
+`CHROMA_DIR` to move it). Embeddings come from `all-MiniLM-L6-v2`, which runs locally:
+Anthropic has no embeddings API, and a local model needs no extra key, costs nothing and
+keeps posting text on the server. The model (about 80 MB) downloads on the first ingest.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `documents` | list, 1–100 items, required | The documents to store |
+| `documents[].id` | string, 1–200 characters, required | Stable ID, such as the posting URL. Sending the same ID again replaces that document |
+| `documents[].text` | string, 1–100,000 characters, required | The document text |
+| `documents[].metadata` | object of strings, numbers and booleans | Stored with every chunk, e.g. `title`, `company`, `url`. `doc_id` and `chunk_index` are reserved |
+
+```json
+{
+  "documents": [{"id": "example-1", "chunks": 1}],
+  "chunks_added": 1,
+  "total_chunks": 12,
+  "latency_ms": 190
+}
+```
+
+The server logs document and chunk counts and timing, never document text.
 
 ## Model and cost
 

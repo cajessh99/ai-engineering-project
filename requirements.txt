@@ -3,6 +3,8 @@ uvicorn==0.54.0
 anthropic==2.13.0
 claude-agent-sdk==0.2.189
 python-dotenv==1.2.4
+# vector store for /ingest, with a local embedding model
+chromadb==1.5.9
 
 # testing
 pytest==9.2.0

@@ -6,3 +6,6 @@ __pycache__/
 
 # personal data: real candidate profile (see profile.example.md)
 profile.md
+
+# Chroma vector store written by /ingest (see CHROMA_DIR)
+chroma_db/

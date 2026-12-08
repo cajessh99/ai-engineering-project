@@ -14,6 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, StringConstraints, ValidationError, model_validator
 
+import vector_store
 from costs import estimate_cost_usd, usage_summary
 
 load_dotenv()  # reads ANTHROPIC_API_KEY (and optional FRONTEND_ORIGINS) from .env
@@ -46,6 +47,11 @@ BAD_OUTPUT_INSTRUCTION = (
     "Reply with ONLY a JSON object with the keys answer, confidence and sources_needed. "
     "Set confidence to the string 'very high'."
 )
+
+# Limits on one POST /ingest call.
+MAX_INGEST_DOCUMENTS = 100
+MAX_DOCUMENT_CHARS = 100_000
+MAX_DOC_ID_CHARS = 200
 
 # Stop reasons that mean the answer was cut off before Claude finished it.
 TRUNCATED_STOP_REASONS = {"max_tokens", "model_context_window_exceeded"}
@@ -145,6 +151,44 @@ class AskResponse(AnswerStats):
     validation_errors: list[str] = Field(
         description="Why each rejected attempt failed validation; empty when the first answer was valid."
     )
+
+
+class IngestDocument(BaseModel):
+    # Stable ID, such as the posting's ID or URL. Ingesting the same ID again replaces it.
+    id: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_DOC_ID_CHARS)]
+    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_DOCUMENT_CHARS)]
+    # Stored with every chunk, e.g. title, company, location, url.
+    metadata: vector_store.Metadata = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def check_metadata(self):
+        reserved = vector_store.RESERVED_METADATA_KEYS & self.metadata.keys()
+        if reserved:
+            raise ValueError(f"metadata keys {sorted(reserved)} are reserved")
+        return self
+
+
+class IngestRequest(BaseModel):
+    documents: list[IngestDocument] = Field(min_length=1, max_length=MAX_INGEST_DOCUMENTS)
+
+    @model_validator(mode="after")
+    def check_unique_ids(self):
+        ids = [d.id for d in self.documents]
+        if len(ids) != len(set(ids)):
+            raise ValueError("document ids must be unique within one request")
+        return self
+
+
+class IngestedDocument(BaseModel):
+    id: str
+    chunks: int = Field(description="Chunks this document was split into and stored as.")
+
+
+class IngestResponse(BaseModel):
+    documents: list[IngestedDocument]
+    chunks_added: int = Field(description="Chunks stored by this request.")
+    total_chunks: int = Field(description="Chunks in the store after this request, across all documents.")
+    latency_ms: int
 
 
 @cache
@@ -366,3 +410,33 @@ async def json_response(body: AskRequest, started: float) -> dict:
     if answer is None:
         raise HTTPException(502, "Claude's answer didn't match the expected format, even after a retry.")
     return {"answer": answer, **stats, "attempts": len(finals), "validation_errors": validation_errors}
+
+
+@app.post("/ingest", response_model=IngestResponse)
+def ingest(body: IngestRequest):
+    """Chunk, embed and store documents (job postings) in the vector store.
+
+    Each document is split into overlapping chunks, embedded with a local model
+    and saved with its metadata. Re-ingesting an `id` replaces that document's
+    chunks. No call goes to Claude, so ingesting costs nothing.
+    """
+    # A plain `def`: FastAPI runs it in a worker thread, so CPU-bound
+    # embedding doesn't block /ask requests on the event loop.
+    started = time.perf_counter()
+    store = vector_store.get_store()
+    results = [
+        IngestedDocument(id=doc.id, chunks=store.add_document(doc.id, doc.text, doc.metadata))
+        for doc in body.documents
+    ]
+    chunks_added = sum(r.chunks for r in results)
+    total_chunks = store.count()
+    latency_ms = round((time.perf_counter() - started) * 1000)
+    # Counts and timing only, never document text.
+    logger.info(
+        "/ingest documents=%d chunks_added=%d total_chunks=%d latency_ms=%d",
+        len(results),
+        chunks_added,
+        total_chunks,
+        latency_ms,
+    )
+    return {"documents": results, "chunks_added": chunks_added, "total_chunks": total_chunks, "latency_ms": latency_ms}
