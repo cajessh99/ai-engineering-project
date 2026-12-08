@@ -9,7 +9,7 @@ from typing import Annotated, Literal
 
 import anthropic
 from dotenv import load_dotenv
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, StringConstraints, ValidationError, model_validator
@@ -51,6 +51,9 @@ BAD_OUTPUT_INSTRUCTION = (
 # Limits on one POST /ingest call.
 MAX_DOCUMENT_CHARS = 100_000
 MAX_DOCUMENT_ID_CHARS = 200
+# Chunks GET /debug/retrieve returns by default, and at most.
+DEFAULT_RETRIEVE_K = 5
+MAX_RETRIEVE_K = 20
 
 # Stop reasons that mean the answer was cut off before Claude finished it.
 TRUNCATED_STOP_REASONS = {"max_tokens", "model_context_window_exceeded"}
@@ -58,6 +61,24 @@ TRUNCATED_STOP_REASONS = {"max_tokens", "model_context_window_exceeded"}
 # Uvicorn's logger, so these lines show up in the server output.
 # Log request metadata only (model, tokens, timing, cost), never prompt text.
 logger = logging.getLogger("uvicorn.error")
+
+
+class DropQueryStrings(logging.Filter):
+    """Strip query strings from uvicorn's access log lines.
+
+    GET /debug/retrieve takes the question as ?q=..., and the access log
+    would otherwise record it in full.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        # uvicorn's access record args: (client, method, path, http_version, status)
+        args = record.args
+        if isinstance(args, tuple) and len(args) == 5 and isinstance(args[2], str):
+            record.args = (*args[:2], args[2].split("?", 1)[0], *args[3:])
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(DropQueryStrings())
 
 app = FastAPI()
 app.add_middleware(
@@ -174,6 +195,23 @@ class IngestResponse(BaseModel):
     document_id: str
     chunks_indexed: int = Field(description="Chunks the document was split into, embedded and stored.")
     status: Literal["indexed"]
+
+
+class RetrievedChunk(BaseModel):
+    document_id: str
+    chunk_index: int
+    similarity: float = Field(description="Cosine similarity to the question: 1 is identical, 0 unrelated.")
+    source: str
+    metadata: vector_store.Metadata = Field(description="The rest of the chunk's metadata, besides source.")
+    text: str
+
+
+class RetrieveResponse(BaseModel):
+    query: str
+    backend: str = Field(description="The vector store searched: pinecone or chroma.")
+    embedding_model: str
+    chunks: list[RetrievedChunk] = Field(description="The closest chunks, most similar first.")
+    latency_ms: int
 
 
 @cache
@@ -464,3 +502,60 @@ def ingest(body: IngestRequest | None = None):
         round((time.perf_counter() - started) * 1000),
     )
     return {"document_id": body.document_id, "chunks_indexed": chunks_indexed, "status": "indexed"}
+
+
+# Example (Git Bash):
+#
+#   curl -s "http://127.0.0.1:8000/debug/retrieve?q=remote+AI+PM+roles&k=5" | python -m json.tool
+#
+# PowerShell: curl.exe -s "http://127.0.0.1:8000/debug/retrieve?q=remote+AI+PM+roles"
+@app.get(
+    "/debug/retrieve",
+    response_model=RetrieveResponse,
+    responses={400: {"description": "Empty question: q is missing or blank"}},
+)
+def debug_retrieve(
+    q: Annotated[str, Query(max_length=MAX_QUESTION_CHARS, description="The question to retrieve chunks for.")] = "",
+    k: Annotated[int, Query(ge=1, le=MAX_RETRIEVE_K, description="How many chunks to return.")] = DEFAULT_RETRIEVE_K,
+):
+    """Show which chunks retrieval finds for a question, without calling Claude.
+
+    Embeds `q` with the same model /ingest uses (text-embedding-3-small) and
+    returns the `k` closest chunks from the vector store, most similar first,
+    with their similarity, document_id, chunk_index, source and text. Use it
+    to check retrieval before it feeds /ask. Costs one embeddings call.
+    """
+    started = time.perf_counter()
+    question = q.strip()
+    if not question:
+        raise HTTPException(400, "q is empty. Pass a question, such as /debug/retrieve?q=remote+AI+PM+roles.")
+    try:
+        store = vector_store.get_store()
+        hits = store.search(question, k)
+    except vector_store.VectorStoreError as e:
+        logger.error("/debug/retrieve failed: %s (cause: %s)", e, type(e.__cause__).__name__)
+        raise HTTPException(e.status_code, str(e)) from e
+    latency_ms = round((time.perf_counter() - started) * 1000)
+    # Counts and timing only, never the question or chunk text.
+    logger.info("/debug/retrieve k=%d hits=%d latency_ms=%d", k, len(hits), latency_ms)
+    chunks = []
+    for hit in hits:
+        metadata = dict(hit.metadata)
+        source = str(metadata.pop("source", vector_store.DEFAULT_SOURCE))
+        chunks.append(
+            RetrievedChunk(
+                document_id=hit.document_id,
+                chunk_index=hit.chunk_index,
+                similarity=round(hit.similarity, 4),
+                source=source,
+                metadata=metadata,
+                text=hit.text,
+            )
+        )
+    return {
+        "query": question,
+        "backend": store.backend,
+        "embedding_model": vector_store.EMBEDDING_MODEL,
+        "chunks": chunks,
+        "latency_ms": latency_ms,
+    }

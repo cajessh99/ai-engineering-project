@@ -123,6 +123,9 @@ curl -s $API/health/vector-store | python -m json.tool
 curl -s -X POST $API/ingest \
   -H "Content-Type: application/json" \
   -d '{"document_id": "example-1", "text": "AI Product Manager. Own the roadmap for LLM features. Remote.", "metadata": {"source": "example-1.txt"}}' | python -m json.tool
+
+# Which chunks does retrieval find for a question? One embeddings call, no Claude call.
+curl -s -G $API/debug/retrieve --data-urlencode "q=remote AI PM roles" | python -m json.tool
 ```
 
 **PowerShell** uses `curl.exe` (plain `curl` can be an alias for a different command),
@@ -137,6 +140,7 @@ curl.exe -s -X POST "$API/ask" -H "Content-Type: application/json" -d '{\"questi
 curl.exe -N -X POST "$API/ask" -H "Content-Type: application/json" -d '{\"question\": \"What is RAG in one sentence?\", \"stream\": true}'
 curl.exe -s "$API/health/vector-store"
 curl.exe -s -X POST "$API/ingest" -H "Content-Type: application/json" -d '{\"document_id\": \"example-1\", \"text\": \"AI Product Manager. Own the roadmap for LLM features. Remote.\", \"metadata\": {\"source\": \"example-1.txt\"}}'
+curl.exe -s "$API/debug/retrieve?q=remote+AI+PM+roles"
 ```
 
 ## Test
@@ -189,6 +193,7 @@ lose them: the free plan's disk is wiped on every redeploy and restart.
 | GET | `/health/vector-store` | Whether the vector store is reachable and set up right (see below) |
 | POST | `/ask` | Claude's answer to a question |
 | POST | `/ingest` | Chunks, embeds and stores one document in the vector store |
+| GET | `/debug/retrieve?q=...` | The chunks retrieval finds for a question, without calling Claude |
 
 ### `/ask` request
 
@@ -356,6 +361,42 @@ Indexes one document per request:
 | 502 | Pinecone or OpenAI failed |
 
 The server logs the text length, chunk count and timing, never the text.
+
+### `/debug/retrieve`
+
+Checks retrieval before it feeds `/ask`. Embeds `q` with the same model `/ingest` uses and
+returns the closest chunks, most similar first. It never calls Claude; it costs one
+embeddings call.
+
+| Parameter | Default | Meaning |
+| --- | --- | --- |
+| `q` | required | The question. Missing or blank returns 400 |
+| `k` | `5` | How many chunks to return, 1–20 |
+
+```json
+{
+  "query": "remote AI PM roles",
+  "backend": "chroma",
+  "embedding_model": "text-embedding-3-small",
+  "chunks": [
+    {
+      "document_id": "example-1",
+      "chunk_index": 0,
+      "similarity": 0.4445,
+      "source": "example-1.txt",
+      "metadata": {},
+      "text": "AI Product Manager. Own the roadmap for LLM features. Remote."
+    }
+  ],
+  "latency_ms": 723
+}
+```
+
+`similarity` is cosine similarity: 1 is identical, 0 is unrelated. With
+`text-embedding-3-small`, a relevant chunk often scores only 0.3–0.6, so compare scores
+with each other rather than against a fixed bar. The question is in the URL, so the server
+strips query strings from its access log, and its own log line holds only `k`, the hit
+count and timing.
 
 ## Model and cost
 

@@ -6,6 +6,7 @@ keys. Postings here are made up.
 """
 
 import hashlib
+import logging
 import math
 import uuid
 
@@ -226,3 +227,91 @@ def test_ingest_rejects_malformed_requests_with_422(store, body):
 
     assert r.status_code == 422
     assert store.count() == 0
+
+
+# GET /debug/retrieve
+
+
+@pytest.fixture
+def no_claude(monkeypatch):
+    """Fail the test if anything tries to call Claude."""
+
+    def refuse():
+        raise AssertionError("/debug/retrieve must not call Claude")
+
+    monkeypatch.setattr(main, "get_client", refuse)
+
+
+def test_retrieve_returns_the_closest_chunks_first(store, no_claude):
+    store.add_document("acme-1", "AI product manager for an LLM evaluation platform", {"source": "acme.txt", "company": "Acme"})
+    store.add_document("globex-2", "Warehouse forklift operator night shift", {"source": "globex.txt"})
+
+    r = client.get("/debug/retrieve", params={"q": "product manager LLM platform"})
+
+    assert r.status_code == 200
+    body = r.json()
+    assert body["query"] == "product manager LLM platform"
+    assert body["backend"] == "chroma"
+    assert body["embedding_model"] == "text-embedding-3-small"
+    first, second = body["chunks"]
+    assert first == {
+        "document_id": "acme-1",
+        "chunk_index": 0,
+        "similarity": first["similarity"],
+        "source": "acme.txt",
+        "metadata": {"company": "Acme"},
+        "text": "AI product manager for an LLM evaluation platform",
+    }
+    assert second["document_id"] == "globex-2"
+    assert 1 >= first["similarity"] > second["similarity"]
+
+
+def test_retrieve_returns_five_chunks_by_default(store, no_claude):
+    for i in range(7):
+        store.add_document(f"p{i}", f"posting number {i} for an AI PM role")
+
+    assert len(client.get("/debug/retrieve", params={"q": "AI PM role"}).json()["chunks"]) == 5
+    assert len(client.get("/debug/retrieve", params={"q": "AI PM role", "k": 2}).json()["chunks"]) == 2
+
+
+def test_retrieve_on_an_empty_store_returns_no_chunks(store, no_claude):
+    r = client.get("/debug/retrieve", params={"q": "anything"})
+
+    assert r.status_code == 200
+    assert r.json()["chunks"] == []
+
+
+@pytest.mark.parametrize("params", [{}, {"q": ""}, {"q": "   "}], ids=["no-q", "empty-q", "blank-q"])
+def test_retrieve_rejects_an_empty_question_with_400(store, params):
+    r = client.get("/debug/retrieve", params=params)
+
+    assert r.status_code == 400
+    assert "q is empty" in r.json()["detail"]
+
+
+@pytest.mark.parametrize("k", [0, 21, "many"])
+def test_retrieve_rejects_a_bad_k_with_422(store, k):
+    assert client.get("/debug/retrieve", params={"q": "AI PM", "k": k}).status_code == 422
+
+
+def test_retrieve_reports_store_errors(monkeypatch):
+    def broken_store():
+        raise vector_store.VectorStoreConfigError("VECTOR_STORE is chroma, but OPENAI_API_KEY is not set.")
+
+    monkeypatch.setattr(vector_store, "get_store", broken_store)
+
+    r = client.get("/debug/retrieve", params={"q": "AI PM"})
+
+    assert r.status_code == 500
+    assert "OPENAI_API_KEY" in r.json()["detail"]
+
+
+def test_access_log_drops_query_strings():
+    record = logging.LogRecord(
+        "uvicorn.access", logging.INFO, __file__, 0, '%s - "%s %s HTTP/%s" %d',
+        ("127.0.0.1:5000", "GET", "/debug/retrieve?q=private+question", "1.1", 200), None,
+    )
+
+    main.DropQueryStrings().filter(record)
+
+    assert record.getMessage() == '127.0.0.1:5000 - "GET /debug/retrieve HTTP/1.1" 200'

@@ -106,6 +106,11 @@ class SearchHit:
     metadata: Metadata  # includes "source"
     distance: float  # cosine distance: 0 is identical, larger is less similar
 
+    @property
+    def similarity(self) -> float:
+        """Cosine similarity: 1 is identical, 0 unrelated."""
+        return 1 - self.distance
+
 
 class OpenAIEmbedder:
     """Embeds texts with one OpenAI model, for both documents and queries."""
