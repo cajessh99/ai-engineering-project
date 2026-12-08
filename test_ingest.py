@@ -1,8 +1,8 @@
-"""Tests for POST /ingest and the vector store.
+"""Tests for POST /ingest, chunking and the Chroma store.
 
-Chroma runs in memory and a fake word-hashing embedder stands in for the
-MiniLM model, so these tests run offline without downloading anything.
-Postings here are made up.
+Chroma runs in memory and a fake word-hashing embedder stands in for OpenAI's
+text-embedding-3-small, so these tests run offline, cost nothing and need no
+keys. Postings here are made up.
 """
 
 import hashlib
@@ -17,7 +17,7 @@ from fastapi.testclient import TestClient
 
 import main
 import vector_store
-from vector_store import VectorStore, chunk_text
+from vector_store import ChromaVectorStore, VectorStoreConfigError, chunk_settings, chunk_text
 
 client = TestClient(main.app)
 
@@ -27,7 +27,8 @@ DIMENSIONS = 64
 def fake_embed(texts):
     """Bag-of-words vectors: texts sharing words point the same way.
 
-    Returns numpy float32 arrays, the same type the real MiniLM embedder returns.
+    Returns numpy float32 arrays, so the stores are tested with the vector
+    type Chroma's own embedders return as well as with plain lists.
     """
     vectors = []
     for text in texts:
@@ -41,41 +42,46 @@ def fake_embed(texts):
 
 @pytest.fixture
 def store(monkeypatch):
-    """An empty in-memory store, used by /ingest in place of the on-disk one."""
+    """An empty in-memory store, used by /ingest in place of the configured one."""
     chroma = chromadb.EphemeralClient(settings=Settings(anonymized_telemetry=False))
     # A fresh collection per test: in-memory clients share state within a process.
-    s = VectorStore(vector_store.open_collection(chroma, f"test-{uuid.uuid4().hex}"), fake_embed)
+    s = ChromaVectorStore(vector_store.open_collection(chroma, f"test-{uuid.uuid4().hex}"), fake_embed)
     monkeypatch.setattr(vector_store, "get_store", lambda: s)
     return s
 
 
 def words(n, word="word"):
+    """n distinct words, e.g. "word0 word1 ..."."""
     return " ".join(f"{word}{i}" for i in range(n))
 
 
-# chunk_text
+# chunk_text and chunk settings
 
 
 def test_short_text_is_one_chunk():
     assert chunk_text("Senior AI product manager, remote.") == ["Senior AI product manager, remote."]
 
 
-def test_empty_text_has_no_chunks():
+def test_blank_text_has_no_chunks():
     assert chunk_text("   \n ") == []
 
 
-def test_chunks_overlap_and_cover_every_word():
-    text = words(25)
+def test_chunks_respect_size_and_overlap_without_splitting_words():
+    text = words(500)  # about 3,400 characters
 
-    chunks = chunk_text(text, size=10, overlap=3)
+    chunks = chunk_text(text, size=800, overlap=100)
 
-    assert [len(c.split()) for c in chunks] == [10, 10, 10, 4]
-    assert chunks[0].split()[-3:] == chunks[1].split()[:3]
-    assert chunks[-1].split()[-1] == "word24"
+    assert len(chunks) >= 5
+    assert all(len(c) <= 800 for c in chunks)
+    # Every word survives whole, and consecutive chunks share some words.
+    assert set(text.split()) == {w for c in chunks for w in c.split()}
+    assert set(chunks[0].split()) & set(chunks[1].split())
 
 
-def test_text_exactly_one_window_long_is_one_chunk():
-    assert len(chunk_text(words(10), size=10, overlap=3)) == 1
+def test_chunks_prefer_paragraph_breaks():
+    first, second = "a" * 300, "b" * 300
+
+    assert chunk_text(f"{first}\n\n{second}", size=400, overlap=50) == [first, second]
 
 
 def test_overlap_must_be_smaller_than_size():
@@ -83,19 +89,48 @@ def test_overlap_must_be_smaller_than_size():
         chunk_text("a b c", size=5, overlap=5)
 
 
-# VectorStore
+def test_chunk_settings_default_to_800_and_100(monkeypatch):
+    monkeypatch.delenv("CHUNK_SIZE", raising=False)
+    monkeypatch.delenv("CHUNK_OVERLAP", raising=False)
+
+    assert chunk_settings() == (800, 100)
+
+
+def test_chunk_settings_come_from_env(monkeypatch):
+    monkeypatch.setenv("CHUNK_SIZE", "500")
+    monkeypatch.setenv("CHUNK_OVERLAP", "50")
+
+    assert chunk_settings() == (500, 50)
+
+
+@pytest.mark.parametrize("size, overlap", [("big", "100"), ("100", "100"), ("100", "-1")])
+def test_bad_chunk_settings_are_config_errors(monkeypatch, size, overlap):
+    monkeypatch.setenv("CHUNK_SIZE", size)
+    monkeypatch.setenv("CHUNK_OVERLAP", overlap)
+
+    with pytest.raises(VectorStoreConfigError):
+        chunk_settings()
+
+
+# ChromaVectorStore
 
 
 def test_search_finds_the_most_similar_document(store):
-    store.add_document("p1", "AI product manager for an LLM evaluation platform", {"company": "Acme"})
-    store.add_document("p2", "Warehouse forklift operator night shift", {"company": "Globex"})
+    store.add_document("p1", "AI product manager for an LLM evaluation platform", {"source": "acme.txt"})
+    store.add_document("p2", "Warehouse forklift operator night shift", {"source": "globex.txt"})
 
     hits = store.search("product manager LLM platform", k=2)
 
-    assert [h.doc_id for h in hits] == ["p1", "p2"]
-    assert hits[0].metadata == {"company": "Acme"}
+    assert [h.document_id for h in hits] == ["p1", "p2"]
+    assert hits[0].metadata == {"source": "acme.txt"}
     assert hits[0].chunk_index == 0
     assert hits[0].distance < hits[1].distance
+
+
+def test_source_defaults_to_unknown(store):
+    store.add_document("p1", "a posting")
+
+    assert store.search("a posting")[0].metadata == {"source": "unknown"}
 
 
 def test_search_on_empty_store_returns_nothing(store):
@@ -112,51 +147,81 @@ def test_reingesting_replaces_old_chunks(store):
     assert store.search("short posting")[0].text == "now a short posting"
 
 
+def test_store_uses_its_chunk_settings(store):
+    store.chunk_size, store.chunk_overlap = 200, 20
+
+    assert store.add_document("p1", words(100)) == len(chunk_text(words(100), 200, 20))
+
+
 # POST /ingest
 
 
-def posting(id, text="AI product manager, remote, building LLM features.", **metadata):
-    return {"id": id, "text": text, "metadata": metadata}
-
-
-def test_ingest_stores_documents_and_reports_counts(store):
+def test_ingest_indexes_a_document(store):
     r = client.post(
         "/ingest",
-        json={"documents": [posting("acme-1", title="AI PM", remote=True), posting("globex-2", words(200))]},
+        json={
+            "document_id": "acme-1",
+            "text": "AI product manager, remote, building LLM features.",
+            "metadata": {"source": "acme-1.txt", "company": "Acme"},
+        },
     )
 
     assert r.status_code == 200
-    body = r.json()
-    assert body["documents"] == [{"id": "acme-1", "chunks": 1}, {"id": "globex-2", "chunks": 2}]
-    assert body["chunks_added"] == 3
-    assert body["total_chunks"] == 3
-    assert isinstance(body["latency_ms"], int)
-    assert store.search("AI product manager LLM")[0].metadata == {"title": "AI PM", "remote": True}
+    assert r.json() == {"document_id": "acme-1", "chunks_indexed": 1, "status": "indexed"}
+    hit = store.search("AI product manager LLM")[0]
+    assert (hit.document_id, hit.chunk_index) == ("acme-1", 0)
+    assert hit.metadata == {"source": "acme-1.txt", "company": "Acme"}
+
+
+def test_ingest_reports_every_chunk_of_a_long_document(store):
+    text = words(500)
+
+    r = client.post("/ingest", json={"document_id": "long-1", "text": text})
+
+    assert r.json()["chunks_indexed"] == len(chunk_text(text)) > 1
+    assert store.count() == r.json()["chunks_indexed"]
 
 
 def test_ingest_same_id_twice_does_not_duplicate(store):
-    client.post("/ingest", json={"documents": [posting("acme-1")]})
-    r = client.post("/ingest", json={"documents": [posting("acme-1")]})
+    body = {"document_id": "acme-1", "text": "AI product manager, remote."}
+    client.post("/ingest", json=body)
+    client.post("/ingest", json=body)
 
-    assert r.json()["total_chunks"] == 1
+    assert store.count() == 1
+
+
+@pytest.mark.parametrize(
+    "kwargs, message",
+    [
+        ({}, "request body is empty"),
+        ({"json": {}}, "document_id and text are empty"),
+        ({"json": {"document_id": "a"}}, "text is empty"),
+        ({"json": {"document_id": "a", "text": "  \n "}}, "text is empty"),
+        ({"json": {"document_id": " ", "text": "a posting"}}, "document_id is empty"),
+    ],
+    ids=["no-body", "empty-object", "no-text", "blank-text", "blank-id"],
+)
+def test_ingest_rejects_empty_input_with_400(store, kwargs, message):
+    r = client.post("/ingest", **kwargs)
+
+    assert r.status_code == 400
+    assert message in r.json()["detail"]
+    assert store.count() == 0
 
 
 @pytest.mark.parametrize(
     "body",
     [
-        {"documents": []},
-        {"documents": [posting("")]},
-        {"documents": [posting("a", text="   ")]},
-        {"documents": [posting("a", text="x" * (main.MAX_DOCUMENT_CHARS + 1))]},
-        {"documents": [posting("a"), posting("a")]},
-        {"documents": [posting("a", doc_id="other")]},
-        {"documents": [{"id": "a", "text": "t", "metadata": {"tags": ["x", "y"]}}]},
-        {"documents": [posting(str(i)) for i in range(main.MAX_INGEST_DOCUMENTS + 1)]},
+        {"document_id": "a", "text": "x" * (main.MAX_DOCUMENT_CHARS + 1)},
+        {"document_id": "a" * (main.MAX_DOCUMENT_ID_CHARS + 1), "text": "t"},
+        {"document_id": "a", "text": "t", "metadata": {"document_id": "other"}},
+        {"document_id": "a", "text": "t", "metadata": {"text": "other"}},
+        {"document_id": "a", "text": "t", "metadata": {"tags": ["x", "y"]}},
+        {"document_id": "a", "text": 42},
     ],
-    ids=["no-documents", "empty-id", "blank-text", "text-too-long", "duplicate-ids",
-         "reserved-metadata", "list-metadata", "too-many-documents"],
+    ids=["text-too-long", "id-too-long", "reserved-metadata", "reserved-text-metadata", "list-metadata", "text-not-string"],
 )
-def test_ingest_rejects_invalid_requests(store, body):
+def test_ingest_rejects_malformed_requests_with_422(store, body):
     r = client.post("/ingest", json=body)
 
     assert r.status_code == 422

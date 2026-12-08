@@ -13,6 +13,15 @@ services:
     envVars:
       - key: ANTHROPIC_API_KEY
         sync: false # paste your key in Render's dashboard
+      # /ingest uses Pinecone on Render: its data survives redeploys, unlike local disk.
+      - key: VECTOR_STORE
+        value: pinecone
+      - key: PINECONE_API_KEY
+        sync: false
+      - key: PINECONE_INDEX_NAME
+        sync: false # the index name, e.g. postings
+      - key: OPENAI_API_KEY
+        sync: false # for text-embedding-3-small embeddings
 
   - type: web
     name: ask-demo

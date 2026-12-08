@@ -10,12 +10,13 @@ Render. The capstone project for later in the course is described in [PROJECT.md
 | File | What it is |
 | --- | --- |
 | `main.py` | The FastAPI app: `/ask`, `/ingest`, `/health`, structured output, validation guardrail |
-| `vector_store.py` | Chunking, local embeddings and the Chroma vector store behind `/ingest` |
+| `vector_store.py` | Chunking, embeddings and the vector store behind `/ingest`: Pinecone or Chroma |
 | `costs.py` | Per-model prices and the cost estimate |
 | `demo_page.py` | Streamlit page that calls `/ask` |
 | `frontend/` | Next.js chat UI with streaming answers |
 | `test_main.py` | Tests for `/ask`, using a fake Claude client |
-| `test_ingest.py` | Tests for `/ingest` and the vector store, using a fake embedder |
+| `test_ingest.py` | Tests for `/ingest`, chunking and the Chroma store, using a fake embedder |
+| `test_pinecone_store.py` | Tests for the Pinecone store and `/health/vector-store`, using fake Pinecone and OpenAI clients |
 | `render.yaml` | Render Blueprint for the API and the Streamlit page |
 | `MODEL_CHOICE.md` | Why the API uses Claude Haiku 5.5 |
 
@@ -115,8 +116,13 @@ curl -N -X POST $API/ask \
   -H "Content-Type: application/json" \
   -d '{"question": "What is RAG in one sentence?", "stream": true}'
 
-# Store a (made-up) job posting in the vector store. Free: no Claude call.
-curl -s -X POST $API/ingest   -H "Content-Type: application/json"   -d '{"documents": [{"id": "example-1", "text": "AI Product Manager. Own the roadmap for LLM features. Remote.", "metadata": {"company": "Example Co"}}]}' | python -m json.tool
+# Is the vector store (Pinecone or Chroma) reachable and set up right? Free.
+curl -s $API/health/vector-store | python -m json.tool
+
+# Store a (made-up) job posting in the vector store. No Claude call.
+curl -s -X POST $API/ingest \
+  -H "Content-Type: application/json" \
+  -d '{"document_id": "example-1", "text": "AI Product Manager. Own the roadmap for LLM features. Remote.", "metadata": {"source": "example-1.txt"}}' | python -m json.tool
 ```
 
 **PowerShell** uses `curl.exe` (plain `curl` can be an alias for a different command),
@@ -129,7 +135,8 @@ curl.exe -s "$API/health"
 curl.exe -s -X POST "$API/ask" -H "Content-Type: application/json" -d '{\"question\": \"What is RAG in one sentence?\"}'
 curl.exe -s -X POST "$API/ask" -H "Content-Type: application/json" -d '{\"question\": \"What is RAG in one sentence?\", \"force_bad\": true}'
 curl.exe -N -X POST "$API/ask" -H "Content-Type: application/json" -d '{\"question\": \"What is RAG in one sentence?\", \"stream\": true}'
-curl.exe -s -X POST "$API/ingest" -H "Content-Type: application/json" -d '{\"documents\": [{\"id\": \"example-1\", \"text\": \"AI Product Manager. Own the roadmap for LLM features. Remote.\"}]}'
+curl.exe -s "$API/health/vector-store"
+curl.exe -s -X POST "$API/ingest" -H "Content-Type: application/json" -d '{\"document_id\": \"example-1\", \"text\": \"AI Product Manager. Own the roadmap for LLM features. Remote.\", \"metadata\": {\"source\": \"example-1.txt\"}}'
 ```
 
 ## Test
@@ -139,8 +146,8 @@ pytest
 cd frontend; npm run lint; npm run build
 ```
 
-The tests use a fake Claude client and a fake embedder, so they run offline, cost nothing
-and need no API key.
+The tests use fakes for Claude, Pinecone and OpenAI, so they run offline, cost nothing
+and need no API keys.
 
 ## Deploy to Render
 
@@ -152,20 +159,26 @@ and `ask-demo` (the Streamlit page). The Python version comes from `.python-vers
 3. When Render asks for the values marked `sync: false`, enter:
    - `ANTHROPIC_API_KEY` for `ask-api`: your Anthropic API key. It's stored in Render's
      environment variables, never in the repository.
+   - `PINECONE_API_KEY`, `PINECONE_INDEX_NAME` and `OPENAI_API_KEY` for `ask-api`: see
+     [Vector store setup](#vector-store-setup). `VECTOR_STORE` is already set to `pinecone`
+     in `render.yaml`.
    - `API_URL` for `ask-demo`: the `ask-api` service's URL, such as
      `https://ask-api-tyer.onrender.com`. If you don't know it yet, leave it blank, deploy,
      then add it under the `ask-demo` service's **Environment** tab once `ask-api` shows
      its URL. Saving it redeploys the page.
 4. Wait for both services to show **Live**, then run the curl requests above with `API`
-   set to the live URL.
+   set to the live URL. `/health/vector-store` should return `"status": "ok"`.
+
+An existing Blueprint doesn't ask for `sync: false` values added later. If `ask-api` was
+deployed before the Pinecone settings existed, add `PINECONE_API_KEY`,
+`PINECONE_INDEX_NAME` and `OPENAI_API_KEY` under its **Environment** tab yourself.
 
 Every push to `main` redeploys both services, which takes a few minutes. Free services
 sleep after about 15 minutes idle, so the first request after a pause can take up to a
 minute.
 
-The free plan's disk is wiped on every redeploy and restart, so postings sent to `/ingest`
-on Render don't last. Ingest them again after a deploy, or add a Render disk and point
-`CHROMA_DIR` at it.
+On Render, `/ingest` stores postings in Pinecone, so they survive redeploys. Chroma would
+lose them: the free plan's disk is wiped on every redeploy and restart.
 
 ## API reference
 
@@ -173,8 +186,9 @@ on Render don't last. Ingest them again after a deploy, or add a Render disk and
 | --- | --- | --- |
 | GET | `/` | `{"message": "Hello, world!"}` |
 | GET | `/health` | `{"status": "ok"}` |
+| GET | `/health/vector-store` | Whether the vector store is reachable and set up right (see below) |
 | POST | `/ask` | Claude's answer to a question |
-| POST | `/ingest` | Stores documents in the vector store |
+| POST | `/ingest` | Chunks, embeds and stores one document in the vector store |
 
 ### `/ask` request
 
@@ -258,31 +272,90 @@ Errors come back as an HTTP status with a `detail` message:
 | 500 | No API key set, or the key is invalid |
 | 502 | The Anthropic API failed, the answer was cut off, or it failed validation twice |
 
-### `/ingest`
+### Vector store setup
 
-Splits each document into overlapping chunks of about 150 words, embeds them, and stores
-them with their metadata in a Chroma collection in `chroma_db/` (gitignored; set
-`CHROMA_DIR` to move it). Embeddings come from `all-MiniLM-L6-v2`, which runs locally:
-Anthropic has no embeddings API, and a local model needs no extra key, costs nothing and
-keeps posting text on the server. The model (about 80 MB) downloads on the first ingest.
+`/ingest` embeds every chunk with OpenAI `text-embedding-3-small`, so it always needs
+`OPENAI_API_KEY`. It writes to one of two stores, chosen by `VECTOR_STORE` in `.env`:
 
-| Field | Type | Meaning |
+| `VECTOR_STORE` | Store | Also needs |
 | --- | --- | --- |
-| `documents` | list, 1–100 items, required | The documents to store |
-| `documents[].id` | string, 1–200 characters, required | Stable ID, such as the posting URL. Sending the same ID again replaces that document |
-| `documents[].text` | string, 1–100,000 characters, required | The document text |
-| `documents[].metadata` | object of strings, numbers and booleans | Stored with every chunk, e.g. `title`, `company`, `url`. `doc_id` and `chunk_index` are reserved |
+| `chroma` (default) | Chroma, on local disk in `chroma_db/` (gitignored; `CHROMA_DIR` moves it). For working without a Pinecone account | Nothing |
+| `pinecone` | A Pinecone index (hosted). Used on Render, where local disk is wiped on every deploy | `PINECONE_API_KEY`, `PINECONE_INDEX_NAME` |
+
+The same embedding model embeds documents at ingest and questions at search time. The
+model is set in `vector_store.py`, not `.env`, because vectors from two models can't be
+compared: changing it means a new index and ingesting everything again.
+
+To use Pinecone:
+
+1. In the Pinecone console, create a serverless index with **dimension 1536** and metric
+   **cosine** (the console's `text-embedding-3-small` preset sets both). The app doesn't
+   create indexes.
+2. Put the settings in `.env` locally, and in `ask-api`'s **Environment** tab on Render:
+
+   ```
+   VECTOR_STORE=pinecone
+   PINECONE_API_KEY=...
+   PINECONE_INDEX_NAME=your-index-name
+   OPENAI_API_KEY=sk-...
+   ```
+
+   `PINECONE_NAMESPACE` is optional (default `postings`).
+3. Restart the API and call `/health/vector-store`.
+
+Ingested text goes to OpenAI to be embedded. Job postings are public, so that's fine. Never ingest `profile.md` or the salary floor: personal data goes only to the
+Anthropic API (see `CLAUDE.md`).
+
+`GET /health/vector-store` connects to the store and checks it without calling OpenAI, so
+it costs nothing. When the store is reachable and the index has the right dimension, it
+returns 200:
 
 ```json
 {
-  "documents": [{"id": "example-1", "chunks": 1}],
-  "chunks_added": 1,
-  "total_chunks": 12,
-  "latency_ms": 190
+  "status": "ok",
+  "backend": "pinecone",
+  "index": "postings",
+  "namespace": "postings",
+  "dimension": 1536,
+  "embedding_model": "text-embedding-3-small",
+  "chunks": 12,
+  "latency_ms": 85
 }
 ```
 
-The server logs document and chunk counts and timing, never document text.
+Otherwise it returns 503 with the reason, such as a missing setting, a rejected key, a
+missing index or the wrong dimension. Keys never appear in the response or the logs.
+
+### `/ingest`
+
+Indexes one document per request:
+
+1. Splits the text with LangChain's `RecursiveCharacterTextSplitter` into chunks of up to
+   800 characters that overlap by up to 100. It breaks at paragraphs, then lines, then
+   words. `CHUNK_SIZE` and `CHUNK_OVERLAP` in `.env` change the sizes.
+2. Embeds each chunk with `text-embedding-3-small`. That costs about $0.02 per million
+   tokens, or roughly $0.00002 for a typical posting. It never calls Claude.
+3. Upserts the chunks into the vector store with `document_id`, `chunk_index` and
+   `source` metadata. Sending the same `document_id` again replaces that document.
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `document_id` | string, up to 200 characters, required | Stable ID, such as the posting URL or a filename |
+| `text` | string, up to 100,000 characters, required | The document text |
+| `metadata` | object of strings, numbers and booleans | Optional. `source`, such as the filename, is stored with every chunk (`"unknown"` if left out), and so is anything else, e.g. `company`. `document_id`, `chunk_index` and `text` are reserved |
+
+```json
+{"document_id": "example-1", "chunks_indexed": 1, "status": "indexed"}
+```
+
+| Status | When |
+| --- | --- |
+| 400 | Empty input: no body, or a blank `document_id` or `text`. The `detail` says which |
+| 422 | Malformed input, such as text over 100,000 characters or a reserved metadata key |
+| 500 | Setup problem: a missing or rejected key, a missing index, the wrong dimension |
+| 502 | Pinecone or OpenAI failed |
+
+The server logs the text length, chunk count and timing, never the text.
 
 ## Model and cost
 

@@ -11,7 +11,7 @@ import anthropic
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, StringConstraints, ValidationError, model_validator
 
 import vector_store
@@ -49,9 +49,8 @@ BAD_OUTPUT_INSTRUCTION = (
 )
 
 # Limits on one POST /ingest call.
-MAX_INGEST_DOCUMENTS = 100
 MAX_DOCUMENT_CHARS = 100_000
-MAX_DOC_ID_CHARS = 200
+MAX_DOCUMENT_ID_CHARS = 200
 
 # Stop reasons that mean the answer was cut off before Claude finished it.
 TRUNCATED_STOP_REASONS = {"max_tokens", "model_context_window_exceeded"}
@@ -153,11 +152,14 @@ class AskResponse(AnswerStats):
     )
 
 
-class IngestDocument(BaseModel):
-    # Stable ID, such as the posting's ID or URL. Ingesting the same ID again replaces it.
-    id: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_DOC_ID_CHARS)]
-    text: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_DOCUMENT_CHARS)]
-    # Stored with every chunk, e.g. title, company, location, url.
+class IngestRequest(BaseModel):
+    # Both default to "", so a missing or empty field gets the endpoint's clear
+    # 400 error instead of a generic validation error.
+    # Stable ID, such as the posting's URL or a filename. Ingesting the same ID again replaces it.
+    document_id: Annotated[str, StringConstraints(strip_whitespace=True, max_length=MAX_DOCUMENT_ID_CHARS)] = ""
+    text: Annotated[str, StringConstraints(max_length=MAX_DOCUMENT_CHARS)] = ""
+    # Stored with every chunk, e.g. {"source": "acme-ai-pm.txt", "company": "Acme"}.
+    # "source" defaults to "unknown".
     metadata: vector_store.Metadata = Field(default_factory=dict)
 
     @model_validator(mode="after")
@@ -168,27 +170,10 @@ class IngestDocument(BaseModel):
         return self
 
 
-class IngestRequest(BaseModel):
-    documents: list[IngestDocument] = Field(min_length=1, max_length=MAX_INGEST_DOCUMENTS)
-
-    @model_validator(mode="after")
-    def check_unique_ids(self):
-        ids = [d.id for d in self.documents]
-        if len(ids) != len(set(ids)):
-            raise ValueError("document ids must be unique within one request")
-        return self
-
-
-class IngestedDocument(BaseModel):
-    id: str
-    chunks: int = Field(description="Chunks this document was split into and stored as.")
-
-
 class IngestResponse(BaseModel):
-    documents: list[IngestedDocument]
-    chunks_added: int = Field(description="Chunks stored by this request.")
-    total_chunks: int = Field(description="Chunks in the store after this request, across all documents.")
-    latency_ms: int
+    document_id: str
+    chunks_indexed: int = Field(description="Chunks the document was split into, embedded and stored.")
+    status: Literal["indexed"]
 
 
 @cache
@@ -318,6 +303,22 @@ def health():
     return {"status": "ok"}
 
 
+@app.get("/health/vector-store")
+def health_vector_store():
+    """Connect to the configured vector store (Pinecone or Chroma) and report on it.
+
+    200 with the index, namespace, dimension and chunk count when it's
+    reachable and set up right; 503 with the reason when it isn't. Calls only
+    the store, not OpenAI, so it costs nothing.
+    """
+    result = vector_store.check_vector_store()
+    if result["status"] != "ok":
+        logger.warning("/health/vector-store backend=%s failed", result["backend"])
+        return JSONResponse(result, status_code=503)
+    logger.info("/health/vector-store backend=%s latency_ms=%d", result["backend"], result["latency_ms"])
+    return result
+
+
 @app.post(
     "/ask",
     response_model=AskResponse,
@@ -412,31 +413,54 @@ async def json_response(body: AskRequest, started: float) -> dict:
     return {"answer": answer, **stats, "attempts": len(finals), "validation_errors": validation_errors}
 
 
-@app.post("/ingest", response_model=IngestResponse)
-def ingest(body: IngestRequest):
-    """Chunk, embed and store documents (job postings) in the vector store.
+# Example (Git Bash; use curl.exe and escape the inner quotes in PowerShell):
+#
+#   curl -s -X POST http://127.0.0.1:8000/ingest \
+#     -H "Content-Type: application/json" \
+#     -d '{"document_id": "example-1",
+#          "text": "AI Product Manager. Own the roadmap for LLM features. Remote.",
+#          "metadata": {"source": "example-1.txt"}}'
+#
+#   {"document_id": "example-1", "chunks_indexed": 1, "status": "indexed"}
+#
+# An empty body, document_id or text returns 400 with a message saying which.
+@app.post(
+    "/ingest",
+    response_model=IngestResponse,
+    responses={400: {"description": "Empty input: no body, or a blank document_id or text"}},
+)
+def ingest(body: IngestRequest | None = None):
+    """Chunk, embed and store one document (a job posting) in the vector store.
 
-    Each document is split into overlapping chunks, embedded with a local model
-    and saved with its metadata. Re-ingesting an `id` replaces that document's
-    chunks. No call goes to Claude, so ingesting costs nothing.
+    The text is split with RecursiveCharacterTextSplitter (CHUNK_SIZE and
+    CHUNK_OVERLAP characters, 800 and 100 by default), each chunk is embedded
+    with OpenAI text-embedding-3-small, and the chunks are upserted with
+    `document_id`, `chunk_index` and `source` metadata into the store
+    VECTOR_STORE names (Pinecone or Chroma). Ingesting a `document_id` again
+    replaces that document's chunks. No call goes to Claude.
     """
-    # A plain `def`: FastAPI runs it in a worker thread, so CPU-bound
-    # embedding doesn't block /ask requests on the event loop.
+    # A plain `def`: FastAPI runs it in a worker thread, so embedding and
+    # store calls don't block /ask requests on the event loop.
     started = time.perf_counter()
-    store = vector_store.get_store()
-    results = [
-        IngestedDocument(id=doc.id, chunks=store.add_document(doc.id, doc.text, doc.metadata))
-        for doc in body.documents
-    ]
-    chunks_added = sum(r.chunks for r in results)
-    total_chunks = store.count()
-    latency_ms = round((time.perf_counter() - started) * 1000)
+    missing = [] if body is None else [name for name in ("document_id", "text") if not getattr(body, name).strip()]
+    if body is None or missing:
+        problem = "The request body is empty" if body is None else f"{' and '.join(missing)} {'are' if len(missing) > 1 else 'is'} empty"
+        raise HTTPException(
+            400,
+            f"{problem}. Send JSON with a non-empty document_id and text, such as "
+            '{"document_id": "posting-1", "text": "..."}.',
+        )
+    try:
+        chunks_indexed = vector_store.get_store().add_document(body.document_id, body.text, body.metadata)
+    except vector_store.VectorStoreError as e:
+        # The message is written to be safe to return; the cause may not be.
+        logger.error("/ingest failed: %s (cause: %s)", e, type(e.__cause__).__name__)
+        raise HTTPException(e.status_code, str(e)) from e
     # Counts and timing only, never document text.
     logger.info(
-        "/ingest documents=%d chunks_added=%d total_chunks=%d latency_ms=%d",
-        len(results),
-        chunks_added,
-        total_chunks,
-        latency_ms,
+        "/ingest chars=%d chunks_indexed=%d latency_ms=%d",
+        len(body.text),
+        chunks_indexed,
+        round((time.perf_counter() - started) * 1000),
     )
-    return {"documents": results, "chunks_added": chunks_added, "total_chunks": total_chunks, "latency_ms": latency_ms}
+    return {"document_id": body.document_id, "chunks_indexed": chunks_indexed, "status": "indexed"}
