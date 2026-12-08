@@ -11,6 +11,7 @@ import anthropic
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, StringConstraints, ValidationError, model_validator
 
@@ -54,6 +55,24 @@ MAX_DOCUMENT_ID_CHARS = 200
 # Chunks GET /debug/retrieve returns by default, and at most.
 DEFAULT_RETRIEVE_K = 5
 MAX_RETRIEVE_K = 20
+
+# Chunks /ask retrieves for each question and puts in the prompt.
+ASK_RETRIEVE_K = 5
+# What Claude must say when the retrieved chunks don't answer the question.
+# Fixed wording, so evals can count refusals by matching it.
+INSUFFICIENT_CONTEXT_ANSWER = "I don't have enough information to answer that."
+# The grounding prompt: sent as the last user turn in place of the bare question.
+GROUNDING_TEMPLATE = """Answer using ONLY the context below.
+If the context does not contain the answer, say:
+"{insufficient}"
+Cite the document_id of each chunk you used.
+
+Context:
+{retrieved_chunks}
+
+Question: {question}"""
+# Shown as the context when retrieval finds nothing, so Claude says it can't answer.
+NO_CHUNKS_CONTEXT = "(No chunks were retrieved.)"
 
 # Stop reasons that mean the answer was cut off before Claude finished it.
 TRUNCATED_STOP_REASONS = {"max_tokens", "model_context_window_exceeded"}
@@ -121,9 +140,12 @@ class AskRequest(BaseModel):
             raise ValueError(f"history is longer than {MAX_HISTORY_CHARS} characters")
         return self
 
-    def messages(self, extra_instruction: str | None = None) -> list[dict]:
-        question = self.question if extra_instruction is None else f"{self.question}\n\n{extra_instruction}"
-        return [t.model_dump() for t in self.history] + [{"role": "user", "content": question}]
+    def messages(self, context: str, extra_instruction: str | None = None) -> list[dict]:
+        """History, then the question wrapped in the grounding prompt with `context`."""
+        prompt = grounding_prompt(self.question, context)
+        if extra_instruction is not None:
+            prompt = f"{prompt}\n\n{extra_instruction}"
+        return [t.model_dump() for t in self.history] + [{"role": "user", "content": prompt}]
 
 
 class StructuredAnswer(BaseModel):
@@ -167,6 +189,9 @@ class AnswerStats(BaseModel):
 
 class AskResponse(AnswerStats):
     answer: StructuredAnswer
+    retrieved_chunk_ids: list[str] = Field(
+        description="IDs (document_id:chunk_index) of the chunks put in the prompt, most similar first."
+    )
     attempts: int = Field(description="Calls to Claude it took to get a valid answer (tokens and cost cover all of them).")
     validation_errors: list[str] = Field(
         description="Why each rejected attempt failed validation; empty when the first answer was valid."
@@ -212,6 +237,45 @@ class RetrieveResponse(BaseModel):
     embedding_model: str
     chunks: list[RetrievedChunk] = Field(description="The closest chunks, most similar first.")
     latency_ms: int
+
+
+def chunk_id(hit: vector_store.SearchHit) -> str:
+    """The chunk's ID in the vector store: document_id:chunk_index."""
+    return f"{hit.document_id}:{hit.chunk_index}"
+
+
+def format_chunks(hits: list[vector_store.SearchHit]) -> str:
+    """Retrieved chunks as prompt context, each headed by its document_id."""
+    if not hits:
+        return NO_CHUNKS_CONTEXT
+    return "\n\n".join(
+        f"[document_id: {hit.document_id} | chunk {hit.chunk_index}]\n{hit.text}" for hit in hits
+    )
+
+
+def grounding_prompt(question: str, context: str) -> str:
+    return GROUNDING_TEMPLATE.format(
+        insufficient=INSUFFICIENT_CONTEXT_ANSWER, retrieved_chunks=context, question=question
+    )
+
+
+async def retrieve(question: str, k: int = ASK_RETRIEVE_K) -> list[vector_store.SearchHit]:
+    """Embed the question and return the `k` closest chunks, turning store errors into HTTP errors.
+
+    Runs in a worker thread: the OpenAI and store clients block.
+    """
+    started = time.perf_counter()
+    try:
+        store = await run_in_threadpool(vector_store.get_store)
+        hits = await run_in_threadpool(store.search, question, k)
+    except vector_store.VectorStoreError as e:
+        logger.error("/ask retrieval failed: %s (cause: %s)", e, type(e.__cause__).__name__)
+        raise HTTPException(e.status_code, str(e)) from e
+    # Counts and timing only, never the question or chunk text.
+    logger.info(
+        "/ask retrieval k=%d hits=%d latency_ms=%d", k, len(hits), round((time.perf_counter() - started) * 1000)
+    )
+    return hits
 
 
 @cache
@@ -299,7 +363,9 @@ def sse(event: dict) -> str:
     return f"data: {json.dumps(event)}\n\n"
 
 
-async def stream_answer(stack: AsyncExitStack, stream, started: float) -> AsyncIterator[str]:
+async def stream_answer(
+    stack: AsyncExitStack, stream, started: float, chunk_ids: list[str]
+) -> AsyncIterator[str]:
     """Relay Claude's text as SSE events, ending with a `done` or `error` event."""
     async with stack:  # closes the Anthropic stream, also when the client disconnects
         sent_text = False
@@ -326,7 +392,7 @@ async def stream_answer(stack: AsyncExitStack, stream, started: float) -> AsyncI
         elif not sent_text:
             yield sse({"type": "error", "message": "Claude returned no text."})
         else:
-            yield sse({"type": "done", **stats})
+            yield sse({"type": "done", **stats, "retrieved_chunk_ids": chunk_ids})
 
 
 @app.get("/")
@@ -363,7 +429,14 @@ def health_vector_store():
     responses={200: {"content": {"text/event-stream": {}}, "description": "JSON, or events when `stream` is true"}},
 )
 async def ask(body: AskRequest):
-    """Answer a question with Claude.
+    """Answer a question from the ingested job postings, with Claude.
+
+    The question is embedded and the ASK_RETRIEVE_K (5) closest chunks are
+    retrieved from the vector store. They go to Claude inside the grounding
+    prompt (GROUNDING_TEMPLATE): answer only from them, cite each chunk's
+    document_id, and say INSUFFICIENT_CONTEXT_ANSWER when they don't answer
+    the question. `retrieved_chunk_ids` lists the chunks used. Only the
+    question is embedded, not the history.
 
     By default the response is JSON: a structured `answer` (Claude's output is
     constrained to the `StructuredAnswer` schema, then validated against it),
@@ -371,22 +444,25 @@ async def ask(body: AskRequest):
 
     With `"stream": true` the answer streams as server-sent events instead:
     `{"type": "text", "text": ...}` for each chunk, then `{"type": "done", ...}`
-    with the same usage and cost fields, or `{"type": "error", "message": ...}`
+    with the same usage and cost fields and `retrieved_chunk_ids`, or `{"type": "error", "message": ...}`
     if the answer fails after streaming has begun. Failures before the answer
     starts come back as ordinary HTTP errors either way.
     """
     require_credentials()
     started = time.perf_counter()
+    hits = await retrieve(body.question)
+    context = format_chunks(hits)
+    chunk_ids = [chunk_id(hit) for hit in hits]
     if body.stream:
-        return await stream_response(body, started)
-    return await json_response(body, started)
+        return await stream_response(body, context, chunk_ids, started)
+    return await json_response(body, context, chunk_ids, started)
 
 
-async def stream_response(body: AskRequest, started: float) -> StreamingResponse:
+async def stream_response(body: AskRequest, context: str, chunk_ids: list[str], started: float) -> StreamingResponse:
     stack = AsyncExitStack()
-    stream = await open_stream(stack, body.messages())
+    stream = await open_stream(stack, body.messages(context))
     return StreamingResponse(
-        stream_answer(stack, stream, started),
+        stream_answer(stack, stream, started, chunk_ids),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
@@ -414,7 +490,7 @@ def describe_errors(e: ValidationError) -> list[str]:
     ]
 
 
-async def json_response(body: AskRequest, started: float) -> dict:
+async def json_response(body: AskRequest, context: str, chunk_ids: list[str], started: float) -> dict:
     """Ask for a structured answer and validate it, retrying once if it's malformed.
 
     Validation is the guardrail: an answer that doesn't match StructuredAnswer
@@ -427,7 +503,7 @@ async def json_response(body: AskRequest, started: float) -> dict:
     for attempt in range(1 + VALIDATION_RETRIES):
         sabotage = body.force_bad and attempt == 0
         final = await final_message(
-            body.messages(BAD_OUTPUT_INSTRUCTION if sabotage else None),
+            body.messages(context, BAD_OUTPUT_INSTRUCTION if sabotage else None),
             None if sabotage else STRUCTURED_FORMAT,
         )
         finals.append(final)
@@ -448,7 +524,13 @@ async def json_response(body: AskRequest, started: float) -> dict:
     stats = answer_stats("/ask json", finals, started)
     if answer is None:
         raise HTTPException(502, "Claude's answer didn't match the expected format, even after a retry.")
-    return {"answer": answer, **stats, "attempts": len(finals), "validation_errors": validation_errors}
+    return {
+        "answer": answer,
+        **stats,
+        "attempts": len(finals),
+        "validation_errors": validation_errors,
+        "retrieved_chunk_ids": chunk_ids,
+    }
 
 
 # Example (Git Bash; use curl.exe and escape the inner quotes in PowerShell):

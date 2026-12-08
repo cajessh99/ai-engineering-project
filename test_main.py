@@ -1,7 +1,7 @@
-"""Tests for /ask (JSON and streaming) and cost estimates.
+"""Tests for /ask (JSON and streaming, with retrieval) and cost estimates.
 
-The Claude API is replaced with a fake client, so these tests run offline
-and cost nothing.
+The Claude API and the vector store are replaced with fakes, so these tests
+run offline and cost nothing. Postings here are made up.
 """
 
 import json
@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 
 import costs
 import main
+import vector_store
 
 client = TestClient(main.app)
 
@@ -91,6 +92,43 @@ class FakeMessages:
         return FakeStreamManager(self.last_stream, self.open_error)
 
 
+class FakeStore:
+    """Stands in for the vector store: returns `hits` for any question and records the searches."""
+
+    backend = "fake"
+
+    def __init__(self):
+        self.searches = []
+        self.error = None
+        self.hits = [
+            vector_store.SearchHit(
+                "acme-ai-pm", 0, "Acme seeks an AI Product Manager. Fully remote.", {"source": "acme.txt"}, 0.4
+            ),
+            vector_store.SearchHit(
+                "globex-pm", 2, "Globex pays $100k-$120k for this PM role.", {"source": "globex.txt"}, 0.5
+            ),
+        ]
+
+    def search(self, query, k=5):
+        self.searches.append((query, k))
+        if self.error is not None:
+            raise self.error
+        return self.hits[:k]
+
+
+@pytest.fixture(autouse=True)
+def fake_store(monkeypatch):
+    """Every /ask test retrieves from this fake instead of the configured store."""
+    store = FakeStore()
+    monkeypatch.setattr(vector_store, "get_store", lambda: store)
+    return store
+
+
+def grounded(question, store):
+    """The prompt /ask sends for `question` when `store` returns its hits."""
+    return main.grounding_prompt(question, main.format_chunks(store.hits))
+
+
 def events(response):
     """Parse an SSE response body into a list of event dicts."""
     return [
@@ -114,7 +152,7 @@ def fake_claude(monkeypatch):
     return messages
 
 
-def test_ask_streams_claudes_answer(fake_claude):
+def test_ask_streams_claudes_answer(fake_claude, fake_store):
     r = client.post("/ask", json={"stream": True, "question": "What is FastAPI?"})
 
     assert r.status_code == 200
@@ -125,11 +163,11 @@ def test_ask_streams_claudes_answer(fake_claude):
     sent = fake_claude.calls[0]
     assert sent["model"] == main.MODEL
     assert "fallbacks" not in sent  # Haiku has no server-side fallback
-    assert sent["messages"] == [{"role": "user", "content": "What is FastAPI?"}]
+    assert sent["messages"] == [{"role": "user", "content": grounded("What is FastAPI?", fake_store)}]
     assert fake_claude.last_stream.closed
 
 
-def test_ask_sends_history_before_question(fake_claude):
+def test_ask_sends_history_before_question(fake_claude, fake_store):
     history = [
         {"role": "user", "content": "My name is Sam."},
         {"role": "assistant", "content": "Hi Sam!"},
@@ -139,7 +177,7 @@ def test_ask_sends_history_before_question(fake_claude):
 
     assert r.status_code == 200
     assert fake_claude.calls[0]["messages"] == history + [
-        {"role": "user", "content": "What's my name?"}
+        {"role": "user", "content": grounded("What's my name?", fake_store)}
     ]
 
 
@@ -204,10 +242,10 @@ def test_ask_without_api_key_returns_500(fake_claude, monkeypatch):
     assert fake_claude.calls == []
 
 
-def test_ask_strips_surrounding_whitespace(fake_claude):
+def test_ask_strips_surrounding_whitespace(fake_claude, fake_store):
     client.post("/ask", json={"stream": True, "question": "  What is FastAPI?\n"})
 
-    assert fake_claude.calls[0]["messages"][0]["content"] == "What is FastAPI?"
+    assert fake_store.searches == [("What is FastAPI?", main.ASK_RETRIEVE_K)]
 
 
 @pytest.mark.parametrize("stop_reason", ["max_tokens", "model_context_window_exceeded"])
@@ -407,13 +445,15 @@ def test_json_returns_validated_answer_and_stats(fake_claude):
     assert fake_claude.last_stream.closed
 
 
-def test_json_sends_history_before_question(fake_claude):
+def test_json_sends_history_before_question(fake_claude, fake_store):
     fake_claude.final_text = json.dumps(STRUCTURED)
     history = [{"role": "user", "content": "My name is Sam."}, {"role": "assistant", "content": "Hi Sam!"}]
 
     client.post("/ask", json={"question": "What's my name?", "history": history})
 
-    assert fake_claude.calls[0]["messages"] == history + [{"role": "user", "content": "What's my name?"}]
+    assert fake_claude.calls[0]["messages"] == history + [
+        {"role": "user", "content": grounded("What's my name?", fake_store)}
+    ]
 
 
 @pytest.mark.parametrize(
@@ -457,7 +497,7 @@ def test_json_valid_first_answer_takes_one_attempt(fake_claude):
     assert len(fake_claude.calls) == 1
 
 
-def test_force_bad_first_attempt_drops_the_schema_and_asks_for_bad_output(fake_claude):
+def test_force_bad_first_attempt_drops_the_schema_and_asks_for_bad_output(fake_claude, fake_store):
     fake_claude.final_texts = ['{"answer": "x", "confidence": "very high", "sources_needed": false}']
     fake_claude.final_text = json.dumps(STRUCTURED)
 
@@ -470,9 +510,9 @@ def test_force_bad_first_attempt_drops_the_schema_and_asks_for_bad_output(fake_c
     assert body["validation_errors"][0].startswith("attempt 1: confidence:")
     bad, good = fake_claude.calls
     assert "format" not in bad["output_config"]
-    assert bad["messages"][-1]["content"] == "What is RAG?\n\n" + main.BAD_OUTPUT_INSTRUCTION
+    assert bad["messages"][-1]["content"] == grounded("What is RAG?", fake_store) + "\n\n" + main.BAD_OUTPUT_INSTRUCTION
     assert good["output_config"]["format"]["type"] == "json_schema"
-    assert good["messages"][-1]["content"] == "What is RAG?"
+    assert good["messages"][-1]["content"] == grounded("What is RAG?", fake_store)
 
 
 def test_force_bad_is_rejected_with_stream(fake_claude):
@@ -547,3 +587,76 @@ def test_json_rejects_non_boolean_stream(fake_claude):
     r = client.post("/ask", json={"question": "hi", "stream": "maybe"})
 
     assert r.status_code == 422
+
+
+# ---------- Retrieval (RAG) ----------
+
+
+def test_ask_retrieves_five_chunks_for_the_question(fake_claude, fake_store):
+    fake_claude.final_text = json.dumps(STRUCTURED)
+
+    client.post("/ask", json={"question": "  Which roles are remote?  "})
+
+    assert fake_store.searches == [("Which roles are remote?", 5)]
+
+
+def test_grounding_prompt_holds_rules_chunks_and_question(fake_claude, fake_store):
+    fake_claude.final_text = json.dumps(STRUCTURED)
+
+    client.post("/ask", json={"question": "Which roles are remote?"})
+
+    prompt = fake_claude.calls[0]["messages"][-1]["content"]
+    assert prompt.startswith("Answer using ONLY the context below.")
+    assert f'"{main.INSUFFICIENT_CONTEXT_ANSWER}"' in prompt
+    assert "Cite the document_id of each chunk you used." in prompt
+    assert "[document_id: acme-ai-pm | chunk 0]\nAcme seeks an AI Product Manager. Fully remote." in prompt
+    assert "[document_id: globex-pm | chunk 2]\nGlobex pays" in prompt
+    # The chunks come before the question, most similar first.
+    assert prompt.index("acme-ai-pm") < prompt.index("globex-pm") < prompt.index("Question: Which roles are remote?")
+    assert prompt.endswith("Question: Which roles are remote?")
+
+
+def test_json_response_lists_retrieved_chunk_ids_and_keeps_cost(fake_claude):
+    fake_claude.final_text = json.dumps(STRUCTURED)
+
+    body = client.post("/ask", json={"question": "Which roles are remote?"}).json()
+
+    assert body["retrieved_chunk_ids"] == ["acme-ai-pm:0", "globex-pm:2"]
+    assert body["tokens_used"] == 1_500
+    assert body["cost_usd"] == pytest.approx(0.00035)
+
+
+def test_stream_done_event_lists_retrieved_chunk_ids(fake_claude):
+    evts = events(client.post("/ask", json={"stream": True, "question": "Which roles are remote?"}))
+
+    assert evts[-1]["type"] == "done"
+    assert evts[-1]["retrieved_chunk_ids"] == ["acme-ai-pm:0", "globex-pm:2"]
+    assert evts[-1]["tokens_used"] == 1_500
+
+
+def test_empty_retrieval_still_asks_claude_with_no_context(fake_claude, fake_store):
+    fake_store.hits = []
+    fake_claude.final_text = json.dumps(STRUCTURED)
+
+    body = client.post("/ask", json={"question": "Which roles are remote?"}).json()
+
+    assert body["retrieved_chunk_ids"] == []
+    assert main.NO_CHUNKS_CONTEXT in fake_claude.calls[0]["messages"][-1]["content"]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_retrieval_failure_returns_its_status_without_calling_claude(fake_claude, fake_store, stream):
+    fake_store.error = vector_store.VectorStoreError("Rate limited by the OpenAI API. Try again shortly.")
+
+    r = client.post("/ask", json={"question": "Which roles are remote?", "stream": stream})
+
+    assert r.status_code == 502
+    assert r.json()["detail"] == "Rate limited by the OpenAI API. Try again shortly."
+    assert fake_claude.calls == []
+
+
+def test_invalid_question_is_rejected_before_retrieval(fake_claude, fake_store):
+    r = client.post("/ask", json={"question": ""})
+
+    assert r.status_code == 422
+    assert fake_store.searches == []
