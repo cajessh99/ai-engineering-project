@@ -100,6 +100,7 @@ class FakeStore:
 
     def __init__(self):
         self.searches = []
+        self.filters = []
         self.error = None
         self.hits = [
             vector_store.SearchHit(
@@ -110,8 +111,9 @@ class FakeStore:
             ),
         ]
 
-    def search(self, query, k=5):
+    def search(self, query, k=5, filter=None):
         self.searches.append((query, k))
+        self.filters.append(filter)
         if self.error is not None:
             raise self.error
         return self.hits[:k]
@@ -725,3 +727,50 @@ def test_grounding_prompt_requires_a_sources_line(fake_claude):
     assert "End every answer with a last line listing the chunks you used:" in prompt
     assert "Sources: <document_id>:<chunk>, <document_id>:<chunk>" in prompt
     assert "Sources: none" in prompt
+
+
+
+# ---------- Metadata filtering ----------
+
+
+def test_ask_without_a_filter_searches_everything(fake_claude, fake_store):
+    fake_claude.final_text = json.dumps(STRUCTURED)
+
+    client.post("/ask", json={"question": "Which roles are remote?"})
+
+    assert fake_store.filters == [None]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_ask_passes_its_filter_to_retrieval(fake_claude, fake_store, stream):
+    fake_claude.final_text = json.dumps(STRUCTURED)
+
+    r = client.post(
+        "/ask",
+        json={"question": "Which roles are remote?", "filter": {"company": "Acme", "remote": True}, "stream": stream},
+    )
+
+    assert r.status_code == 200
+    assert fake_store.filters == [{"company": "Acme", "remote": True}]
+
+
+@pytest.mark.parametrize(
+    "bad_filter",
+    [{"text": "remote"}, {"source": ["a.txt", "b.txt"]}, {"source": {"$ne": "a.txt"}}, "source=a.txt"],
+    ids=["chunk-text", "list-value", "operator", "not-an-object"],
+)
+def test_ask_rejects_an_invalid_filter(fake_claude, fake_store, bad_filter):
+    r = client.post("/ask", json={"question": "Which roles are remote?", "filter": bad_filter})
+
+    assert r.status_code == 422
+    assert fake_store.searches == []
+    assert fake_claude.calls == []
+
+
+def test_a_chunk_cited_twice_is_listed_once():
+    answer = main.StructuredAnswer(
+        answer="Rotate it.", confidence="high", sources_needed=False, sources=["it:1", "sec:2", "it:1"]
+    )
+
+    assert answer.sources == ["it:1", "sec:2"]
+    assert answer.answer.endswith("Sources: it:1, sec:2")

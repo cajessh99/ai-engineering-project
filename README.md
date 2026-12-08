@@ -255,6 +255,36 @@ answers have no schema, so there the prompt alone asks for the line.
 | `history` | list of turns | `[]` | Earlier turns, oldest first, alternating `{"role": "user", "content": "..."}` and `{"role": "assistant", "content": "..."}` |
 | `stream` | boolean | `false` | Stream the answer as server-sent events (the chat UI uses this) |
 | `force_bad` | boolean | `false` | Guardrail demo, JSON mode only (see below) |
+| `filter` | object | `{}` | Retrieve only chunks whose metadata matches every key, such as `{"source": "doc3_security.txt"}` or `{"company": "Acme", "remote": true}`. Values are strings, numbers or booleans; `text` can't be used. See [Metadata filtering](#metadata-filtering) |
+
+### Metadata filtering
+
+Retrieval ranks chunks by meaning, which is bad at hard constraints such as "only this
+company" or "only this document". A `filter` narrows the search first: only chunks whose
+metadata matches every key are ranked. Any metadata given to `/ingest` can be filtered on,
+plus `document_id`, `chunk_index` and `source`. Both stores apply it (Chroma's `where`,
+Pinecone's `filter`), and the logs record only the filter's keys, never its values.
+
+Before and after, run against the live Pinecone index with the Northwind docs:
+
+```bash
+# Before: no filter
+curl -s -X POST $API/ask -H "Content-Type: application/json" \
+  -d '{"question": "What are the rules about secrets and credentials?"}'
+
+# After: only the IT acceptable-use policy
+curl -s -X POST $API/ask -H "Content-Type: application/json" \
+  -d '{"question": "What are the rules about secrets and credentials?",
+       "filter": {"source": "doc5_it_acceptable_use.txt"}}'
+```
+
+| | Retrieved chunks | Answer |
+| --- | --- | --- |
+| Before | `doc3_security:1`, `doc3_security:2`, `doc5_it_acceptable_use:1`, `doc3_security:5`, `doc5_it_acceptable_use:2` | 8 rules mixing the security policy (password length, MFA, service accounts) and the IT policy, $0.00045 |
+| After | `doc5_it_acceptable_use:1`, `:2`, `:3`, `:0` (that doc has only 4 chunks) | 3 rules, all from the IT policy (no shared SSO sessions, secrets scanners on git push, rotate a leaked credential), $0.00027 |
+
+A filter that matches nothing retrieves no chunks, so Claude gives the refusal. The
+Streamlit page's **Only search this source** box sends `{"source": ...}`.
 
 ### JSON response (the default)
 
@@ -438,6 +468,7 @@ embeddings call.
 | --- | --- | --- |
 | `q` | required | The question. Missing or blank returns 400 |
 | `k` | `5` | How many chunks to return, 1–20 |
+| `filter` | none | Metadata filter as JSON, such as `{"source": "doc3_security.txt"}`, the same as `/ask`'s. Invalid JSON or values return 400 |
 
 ```json
 {

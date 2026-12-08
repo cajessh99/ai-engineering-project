@@ -315,3 +315,55 @@ def test_access_log_drops_query_strings():
     main.DropQueryStrings().filter(record)
 
     assert record.getMessage() == '127.0.0.1:5000 - "GET /debug/retrieve HTTP/1.1" 200'
+
+
+# Metadata filtering (Chroma)
+
+
+def test_chroma_filter_keeps_only_matching_chunks(store):
+    store.add_document("security", "secrets credentials passwords rotate vault", {"source": "security.txt"})
+    store.add_document("it-use", "secrets credentials git never commit", {"source": "it.txt", "team": "IT"})
+
+    unfiltered = store.search("secrets credentials", k=5)
+    filtered = store.search("secrets credentials", k=5, filter={"source": "it.txt"})
+    both_keys = store.search("secrets", k=5, filter={"source": "it.txt", "team": "IT"})
+    no_match = store.search("secrets", k=5, filter={"source": "missing.txt"})
+
+    assert sorted(h.document_id for h in unfiltered) == ["it-use", "security"]
+    assert [h.document_id for h in filtered] == ["it-use"]
+    assert [h.document_id for h in both_keys] == ["it-use"]
+    assert no_match == []
+
+
+def test_store_filter_syntax():
+    assert vector_store.store_filter(None) is None
+    assert vector_store.store_filter({}) is None
+    assert vector_store.store_filter({"source": "a.txt"}) == {"source": {"$eq": "a.txt"}}
+    assert vector_store.store_filter({"b": 1, "a": True}) == {"$and": [{"a": {"$eq": True}}, {"b": {"$eq": 1}}]}
+
+
+def test_chunk_text_cant_be_filtered_on():
+    with pytest.raises(ValueError, match="text"):
+        vector_store.store_filter({"text": "anything"})
+
+
+
+def test_retrieve_filter_narrows_the_chunks(store, no_claude):
+    store.add_document("security", "secrets credentials passwords rotate vault", {"source": "security.txt"})
+    store.add_document("it-use", "secrets credentials git never commit", {"source": "it.txt"})
+
+    before = client.get("/debug/retrieve", params={"q": "secrets credentials"}).json()
+    after = client.get(
+        "/debug/retrieve", params={"q": "secrets credentials", "filter": '{"source": "it.txt"}'}
+    ).json()
+
+    assert sorted(c["document_id"] for c in before["chunks"]) == ["it-use", "security"]
+    assert [c["document_id"] for c in after["chunks"]] == ["it-use"]
+
+
+@pytest.mark.parametrize("bad_filter", ["not json", '["a"]', '{"text": "x"}', '{"source": ["a", "b"]}'])
+def test_retrieve_rejects_a_bad_filter_with_400(store, bad_filter):
+    r = client.get("/debug/retrieve", params={"q": "secrets", "filter": bad_filter})
+
+    assert r.status_code == 400
+    assert "filter must be a JSON object" in r.json()["detail"]

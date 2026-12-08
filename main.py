@@ -55,6 +55,8 @@ MAX_DOCUMENT_CHARS = 100_000
 MAX_DOCUMENT_ID_CHARS = 200
 # Chunks GET /debug/retrieve returns by default, and at most.
 DEFAULT_RETRIEVE_K = 5
+# Most metadata conditions one filter may hold.
+MAX_FILTER_KEYS = 10
 MAX_RETRIEVE_K = 20
 
 # Chunks /ask retrieves for each question and puts in the prompt.
@@ -133,9 +135,13 @@ class AskRequest(BaseModel):
     # Guardrail demo: the first attempt asks Claude for output that breaks the
     # schema, so validation rejects it and the retry returns a valid answer.
     force_bad: bool = False
+    # Optional: retrieve only chunks whose metadata matches every key, such as
+    # {"source": "doc3_security.txt"} or {"company": "Acme"}.
+    filter: vector_store.SearchFilter = Field(default_factory=dict, max_length=MAX_FILTER_KEYS)
 
     @model_validator(mode="after")
     def check_history(self):
+        vector_store.check_filter(self.filter)
         if self.force_bad and self.stream:
             raise ValueError("force_bad works only for JSON answers, not with stream")
         for i, turn in enumerate(self.history):
@@ -186,8 +192,10 @@ class StructuredAnswer(BaseModel):
 
         The schema guarantees `sources` is present, so every JSON answer gets
         the line even when Claude leaves it out of the text; one Claude wrote
-        itself is replaced, so it never appears twice.
+        itself is replaced, so it never appears twice. A chunk Claude listed
+        more than once is kept once, in its first position.
         """
+        self.sources = list(dict.fromkeys(self.sources))
         lines = self.answer.rstrip().splitlines()
         while lines and (not lines[-1].strip() or SOURCES_LINE.match(lines[-1])):
             lines.pop()
@@ -293,21 +301,28 @@ def grounding_prompt(question: str, context: str) -> str:
     )
 
 
-async def retrieve(question: str, k: int = ASK_RETRIEVE_K) -> list[vector_store.SearchHit]:
-    """Embed the question and return the `k` closest chunks, turning store errors into HTTP errors.
+async def retrieve(
+    question: str, k: int = ASK_RETRIEVE_K, filter: vector_store.SearchFilter | None = None
+) -> list[vector_store.SearchHit]:
+    """Embed the question and return the `k` closest chunks matching `filter`.
 
-    Runs in a worker thread: the OpenAI and store clients block.
+    Store errors become HTTP errors. Runs in a worker thread: the OpenAI and
+    store clients block.
     """
     started = time.perf_counter()
     try:
         store = await run_in_threadpool(vector_store.get_store)
-        hits = await run_in_threadpool(store.search, question, k)
+        hits = await run_in_threadpool(store.search, question, k, filter or None)
     except vector_store.VectorStoreError as e:
         logger.error("/ask retrieval failed: %s (cause: %s)", e, type(e.__cause__).__name__)
         raise HTTPException(e.status_code, str(e)) from e
-    # Counts and timing only, never the question or chunk text.
+    # Counts, filter keys and timing only, never the question, filter values or chunk text.
     logger.info(
-        "/ask retrieval k=%d hits=%d latency_ms=%d", k, len(hits), round((time.perf_counter() - started) * 1000)
+        "/ask retrieval k=%d filter_keys=%s hits=%d latency_ms=%d",
+        k,
+        sorted(filter or {}),
+        len(hits),
+        round((time.perf_counter() - started) * 1000),
     )
     return hits
 
@@ -485,7 +500,7 @@ async def ask(body: AskRequest):
     """
     require_credentials()
     started = time.perf_counter()
-    hits = await retrieve(body.question)
+    hits = await retrieve(body.question, filter=body.filter)
     context = format_chunks(hits)
     chunk_ids = [chunk_id(hit) for hit in hits]
     if body.stream:
@@ -626,14 +641,45 @@ def ingest(body: IngestRequest | None = None):
 #   curl -s "http://127.0.0.1:8000/debug/retrieve?q=remote+AI+PM+roles&k=5" | python -m json.tool
 #
 # PowerShell: curl.exe -s "http://127.0.0.1:8000/debug/retrieve?q=remote+AI+PM+roles"
+#
+# With a filter (Git Bash):
+#   curl -s -G http://127.0.0.1:8000/debug/retrieve --data-urlencode "q=secrets" \
+#     --data-urlencode 'filter={"source": "doc5_it_acceptable_use.txt"}'
+
+
+class FilterParam(BaseModel):
+    filter: vector_store.SearchFilter = Field(max_length=MAX_FILTER_KEYS)
+
+
+def parse_filter(raw: str) -> vector_store.SearchFilter:
+    """The `filter` query parameter, a JSON object such as {"source": "a.txt"}; {} when absent."""
+    if not raw.strip():
+        return {}
+    try:
+        parsed = FilterParam.model_validate_json(f'{{"filter": {raw}}}').filter
+        vector_store.check_filter(parsed)
+    except (ValidationError, ValueError) as e:
+        raise HTTPException(
+            400,
+            'filter must be a JSON object of metadata keys and string, number or boolean values, '
+            'such as {"source": "doc3_security.txt"}, and can\'t use "text".',
+        ) from e
+    return parsed
 @app.get(
     "/debug/retrieve",
     response_model=RetrieveResponse,
-    responses={400: {"description": "Empty question: q is missing or blank"}},
+    responses={400: {"description": "Empty question, or a filter that isn't a JSON object of metadata values"}},
 )
 def debug_retrieve(
     q: Annotated[str, Query(max_length=MAX_QUESTION_CHARS, description="The question to retrieve chunks for.")] = "",
     k: Annotated[int, Query(ge=1, le=MAX_RETRIEVE_K, description="How many chunks to return.")] = DEFAULT_RETRIEVE_K,
+    filter: Annotated[
+        str,
+        Query(
+            max_length=MAX_DOCUMENT_ID_CHARS * MAX_FILTER_KEYS,
+            description='Optional metadata filter as JSON, e.g. {"source": "doc3_security.txt"}.',
+        ),
+    ] = "",
 ):
     """Show which chunks retrieval finds for a question, without calling Claude.
 
@@ -646,15 +692,18 @@ def debug_retrieve(
     question = q.strip()
     if not question:
         raise HTTPException(400, "q is empty. Pass a question, such as /debug/retrieve?q=remote+AI+PM+roles.")
+    search_filter = parse_filter(filter)
     try:
         store = vector_store.get_store()
-        hits = store.search(question, k)
+        hits = store.search(question, k, search_filter or None)
     except vector_store.VectorStoreError as e:
         logger.error("/debug/retrieve failed: %s (cause: %s)", e, type(e.__cause__).__name__)
         raise HTTPException(e.status_code, str(e)) from e
     latency_ms = round((time.perf_counter() - started) * 1000)
     # Counts and timing only, never the question or chunk text.
-    logger.info("/debug/retrieve k=%d hits=%d latency_ms=%d", k, len(hits), latency_ms)
+    logger.info(
+        "/debug/retrieve k=%d filter_keys=%s hits=%d latency_ms=%d", k, sorted(search_filter), len(hits), latency_ms
+    )
     chunks = []
     for hit in hits:
         metadata = dict(hit.metadata)

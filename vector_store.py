@@ -55,6 +55,11 @@ RESERVED_METADATA_KEYS = frozenset({"document_id", "chunk_index", "text"})
 # Returns one vector per text (lists or numpy arrays).
 Embedder = Callable[[list[str]], Sequence[Sequence[float]]]
 Metadata = dict[str, str | int | float | bool]
+# Exact-match conditions on chunk metadata, all of which must hold, e.g.
+# {"source": "acme.txt"} or {"company": "Acme", "remote": True}.
+SearchFilter = Metadata
+# The chunk text isn't metadata in Chroma, so it can't be filtered on in either store.
+UNFILTERABLE_KEYS = frozenset({"text"})
 
 
 class VectorStoreError(Exception):
@@ -101,6 +106,25 @@ def check_metadata(metadata: Metadata) -> None:
 def chunk_metadata(document_id: str, chunk_index: int, metadata: Metadata) -> Metadata:
     """The caller's metadata plus document_id, chunk_index and source."""
     return {**metadata, "document_id": document_id, "chunk_index": chunk_index, "source": metadata.get("source", DEFAULT_SOURCE)}
+
+
+def check_filter(filter: SearchFilter) -> None:
+    unfilterable = UNFILTERABLE_KEYS & filter.keys()
+    if unfilterable:
+        raise ValueError(f"can't filter on {sorted(unfilterable)}")
+
+
+def store_filter(filter: SearchFilter | None) -> dict | None:
+    """`filter` in the syntax Chroma's `where` and Pinecone's `filter` share, or None for no filter.
+
+    {"source": "a.txt"} becomes {"source": {"$eq": "a.txt"}}; several keys are
+    combined with $and, since both stores reject a bare multi-key dict.
+    """
+    if not filter:
+        return None
+    check_filter(filter)
+    conditions = [{key: {"$eq": value}} for key, value in sorted(filter.items())]
+    return conditions[0] if len(conditions) == 1 else {"$and": conditions}
 
 
 @dataclass
@@ -173,13 +197,15 @@ class ChromaVectorStore:
         )
         return len(chunks)
 
-    def search(self, query: str, k: int = 5) -> list[SearchHit]:
-        """The `k` chunks closest to `query`, nearest first."""
+    def search(self, query: str, k: int = 5, filter: SearchFilter | None = None) -> list[SearchHit]:
+        """The `k` chunks closest to `query`, nearest first, among those matching `filter`."""
+        where = store_filter(filter)
         if self.count() == 0:
             return []
         result = self.collection.query(
             query_embeddings=self.embed([query]),
             n_results=k,
+            where=where,
             include=["documents", "metadatas", "distances"],
         )
         hits = []
@@ -305,10 +331,11 @@ class PineconeVectorStore:
                 pass  # the namespace doesn't exist until the first upsert
         return len(chunks)
 
-    def search(self, query: str, k: int = 5) -> list[SearchHit]:
-        """The `k` chunks closest to `query`, nearest first."""
+    def search(self, query: str, k: int = 5, filter: SearchFilter | None = None) -> list[SearchHit]:
+        """The `k` chunks closest to `query`, nearest first, among those matching `filter`."""
         from pinecone import DenseVectorQuery
 
+        where = store_filter(filter)
         vector = [float(x) for x in self.embed([query])[0]]
         with pinecone_errors():
             # An empty or missing namespace returns no matches, not an error.
@@ -317,6 +344,7 @@ class PineconeVectorStore:
                 score_by=[DenseVectorQuery(field=self.vector_field, values=vector)],
                 top_k=k,
                 include_fields=["*"],
+                filter=where,
             )
         hits = []
         for doc in result.matches:

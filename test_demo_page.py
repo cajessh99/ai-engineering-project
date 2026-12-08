@@ -167,3 +167,23 @@ def test_check_vector_store_shows_the_chunk_count(api):
 
     assert api.calls[0]["url"] == "https://example-api.onrender.com/health/vector-store"
     assert at.sidebar.success[0].value == "Connected to pinecone: 65 chunks stored"
+
+
+
+def test_only_source_sends_a_metadata_filter(api):
+    api.responses.append((200, GROUNDED))
+    at = run_page()
+
+    at.text_input(key="only_source").set_value("  acme.txt ")
+    at = ask(at)
+
+    assert api.calls[0]["json"]["filter"] == {"source": "acme.txt"}
+    assert any("Filtered to source `acme.txt`" in c.value for c in at.caption)
+
+
+def test_empty_source_sends_no_filter(api):
+    api.responses.append((200, GROUNDED))
+
+    ask(run_page())
+
+    assert "filter" not in api.calls[0]["json"]

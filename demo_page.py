@@ -74,6 +74,12 @@ ask_tab, ingest_tab = st.tabs(["Ask", "Ingest a document"])
 with ask_tab:
     with st.form("ask"):
         question = st.text_area("Question", "What is the remote work policy?", height=90, key="question")
+        only_source = st.text_input(
+            "Only search this source (optional)",
+            placeholder="e.g. doc5_it_acceptable_use.txt",
+            help="Sends a metadata filter, so retrieval considers only chunks with this source. Leave empty to search everything.",
+            key="only_source",
+        )
         force_bad = st.checkbox(
             "Guardrail demo (force_bad)",
             help="The first attempt asks Claude for malformed output; validation rejects it and the API retries.",
@@ -86,10 +92,11 @@ with ask_tab:
             st.warning("Type a question first.")
             st.stop()
 
+        payload = {"question": question, "force_bad": force_bad}
+        if only_source.strip():
+            payload["filter"] = {"source": only_source.strip()}
         with st.spinner("Retrieving chunks and asking Claude…"):
-            status, body = call(
-                "POST", f"{api_url}/ask", json={"question": question, "force_bad": force_bad}, timeout=ASK_TIMEOUT_SECONDS
-            )
+            status, body = call("POST", f"{api_url}/ask", json=payload, timeout=ASK_TIMEOUT_SECONDS)
         if status != 200 or not isinstance(body, dict):
             show_error(status, body)
             st.stop()
@@ -117,6 +124,8 @@ with ask_tab:
 
         with st.expander(f"Retrieved chunks ({len(retrieved)})", expanded=True):
             st.caption("The chunks retrieval put in the prompt, most similar first. ✅ marks the ones the answer cites.")
+            if "filter" in payload:
+                st.caption(f"Filtered to source `{payload['filter']['source']}`.")
             for chunk_id in retrieved:
                 st.markdown(f"{'✅' if chunk_id in cited else '▫️'} `{chunk_id}`")
 

@@ -96,12 +96,17 @@ class FakeDocuments:
         for doc_id in [i for i, d in ns.items() if matches(d, filter)]:
             del ns[doc_id]
 
-    def search(self, *, namespace, score_by, top_k, include_fields=None):
+    def search(self, *, namespace, score_by, top_k, include_fields=None, filter=None):
         self.index._fail()
+        self.last_search_filter = filter
         # Like Pinecone, a namespace that doesn't exist yet has no matches rather than an error.
         (clause,) = score_by
         scored = sorted(
-            (FakeDocument(d, cosine(clause.values, d[clause.field])) for d in self.index.namespaces.get(namespace, {}).values()),
+            (
+                FakeDocument(d, cosine(clause.values, d[clause.field]))
+                for d in self.index.namespaces.get(namespace, {}).values()
+                if filter is None or matches(d, filter)
+            ),
             key=lambda m: m.score,
             reverse=True,
         )
@@ -498,3 +503,39 @@ def test_chroma_also_needs_an_openai_key(clean_store_cache):
     assert result["status"] == "error"
     assert result["backend"] == "chroma"
     assert "OPENAI_API_KEY" in result["detail"]
+
+
+# Metadata filtering
+
+
+def add_two_policies(store):
+    """Two documents about the same topic, so an unfiltered search finds both."""
+    store.add_document("security", "secrets credentials passwords rotate vault", {"source": "security.txt"})
+    store.add_document("it-use", "secrets credentials git never commit", {"source": "it.txt", "team": "IT"})
+
+
+def test_unfiltered_search_mixes_documents(store):
+    add_two_policies(store)
+
+    assert sorted(h.document_id for h in store.search("secrets credentials", k=5)) == ["it-use", "security"]
+
+
+def test_filter_keeps_only_matching_chunks(store, index):
+    add_two_policies(store)
+
+    hits = store.search("secrets credentials", k=5, filter={"source": "it.txt"})
+
+    assert [h.document_id for h in hits] == ["it-use"]
+    assert index.documents.last_search_filter == {"source": {"$eq": "it.txt"}}
+
+
+def test_several_filter_keys_must_all_match(store, index):
+    add_two_policies(store)
+
+    hits = store.search("secrets", filter={"source": "it.txt", "team": "IT"})
+
+    assert [h.document_id for h in hits] == ["it-use"]
+    assert index.documents.last_search_filter == {
+        "$and": [{"source": {"$eq": "it.txt"}}, {"team": {"$eq": "IT"}}]
+    }
+    assert store.search("secrets", filter={"source": "it.txt", "team": "Security"}) == []
