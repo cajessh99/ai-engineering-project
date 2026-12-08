@@ -15,7 +15,7 @@ This repository is on GitHub, so treat everything committed as public. The owner
 Rules for personal data:
 
 - **Read it at runtime.** Code loads `profile.md` and `SALARY_FLOOR` when it runs. Source files, prompts kept in the repo, docs and commit messages refer to them by name and never quote their values.
-- **Committed examples use placeholders or made-up data.** This covers test fixtures, eval sample outputs, README snippets and `profile.example.md`. Tests use the fake Claude client and a fake profile.
+- **Committed examples use placeholders or made-up data.** This covers test fixtures, eval sample outputs, README snippets and `profile.example.md`. Tests use fakes for Claude, OpenAI and Pinecone, and a fake profile, so they run offline without keys.
 - **The Anthropic API is the only place it goes.** The fit check sends the profile to Claude, and nowhere else receives it. Log request metadata such as status codes, timing and token counts, never the prompt text, profile or salary.
 - **Ingest only job postings.** `/ingest` sends document text to OpenAI for embeddings and stores it in Pinecone or Chroma. Never ingest `profile.md`, the salary floor or anything containing them.
 - **Eval artifacts hold scores, labels and posting IDs.** Saved eval runs record verdicts, metrics and prompt versions, without the profile text or salary floor.
