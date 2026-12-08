@@ -13,6 +13,7 @@ Ingested text is sent to OpenAI to be embedded, so only job postings belong
 here, never the owner's profile or salary floor (see CLAUDE.md).
 """
 
+import hashlib
 import os
 import time
 from collections.abc import Callable, Iterator, Sequence
@@ -34,7 +35,11 @@ EMBEDDING_MODEL = "text-embedding-3-small"
 EMBEDDING_DIMENSIONS = 1536
 OPENAI_TIMEOUT_SECONDS = 30.0
 OPENAI_MAX_RETRIES = 2
-PINECONE_UPSERT_BATCH = 100
+# Documents per upsert request. Pinecone also caps a request's size; the SDK
+# halves a batch that's too large and resends it.
+PINECONE_UPSERT_BATCH = 50
+# The dense vector field's name when a store is built without reading the schema (tests).
+DEFAULT_PINECONE_VECTOR_FIELD = "embedding"
 
 # Chunk size and overlap in characters; CHUNK_SIZE and CHUNK_OVERLAP in .env override them.
 # The overlap keeps a sentence that straddles a boundary findable from both sides.
@@ -221,7 +226,14 @@ def pinecone_errors() -> Iterator[None]:
 
 
 class PineconeVectorStore:
-    """Job-posting chunks in one namespace of a Pinecone index."""
+    """Job-posting chunks in one namespace of a schema-based Pinecone index.
+
+    Pinecone indexes are created with a document schema, so every read and
+    write goes through the documents API (`index.documents`). Each chunk is one
+    document: its embedding in the schema's dense vector field (`vector_field`),
+    plus `document_id`, `chunk_index`, `source`, `text` and the caller's
+    metadata as free-form fields.
+    """
 
     backend = "pinecone"
 
@@ -233,6 +245,7 @@ class PineconeVectorStore:
         index_name: str = "",
         chunk_size: int = DEFAULT_CHUNK_SIZE,
         chunk_overlap: int = DEFAULT_CHUNK_OVERLAP,
+        vector_field: str = DEFAULT_PINECONE_VECTOR_FIELD,
     ):
         self.index = index
         self.embed = embed
@@ -240,55 +253,82 @@ class PineconeVectorStore:
         self.index_name = index_name
         self.chunk_size = chunk_size
         self.chunk_overlap = chunk_overlap
+        self.vector_field = vector_field
 
     def add_document(self, document_id: str, text: str, metadata: Metadata | None = None) -> int:
         """Chunk, embed and store one document, replacing any earlier version of it.
 
         Returns the number of chunks stored.
+
+        Pinecone applies writes asynchronously, so a delete sent just before an
+        upsert of the same IDs could land after it. Instead the new chunks are
+        upserted first (overwriting old chunks with the same IDs), then only
+        the old chunks numbered past the new count are deleted.
         """
         import pinecone
 
         metadata = metadata or {}
         check_metadata(metadata)
         chunks = chunk_text(text, self.chunk_size, self.chunk_overlap)
-        # Embed before deleting, so an OpenAI failure leaves the old version in place.
+        # Embed before writing, so an OpenAI failure leaves the old version in place.
         vectors = self.embed(chunks) if chunks else []
+        documents = self.index.documents
         with pinecone_errors():
+            if chunks:
+                result = documents.batch_upsert(
+                    namespace=self.namespace,
+                    documents=[
+                        {
+                            "_id": pinecone_document_id(document_id, i),
+                            self.vector_field: [float(x) for x in vector],
+                            **chunk_metadata(document_id, i, metadata),
+                            "text": chunk,
+                        }
+                        for i, (chunk, vector) in enumerate(zip(chunks, vectors))
+                    ],
+                    batch_size=PINECONE_UPSERT_BATCH,
+                    show_progress=False,
+                )
+                if result.failed_item_count:
+                    error = result.errors[0].error if result.errors else None
+                    raise VectorStoreError(
+                        f"Pinecone rejected {result.failed_item_count} of {len(chunks)} chunks"
+                        f" ({type(error).__name__ if error else 'unknown error'})."
+                    ) from error
             try:
                 # A shorter new version would otherwise leave old chunks behind.
-                self.index.delete(filter={"document_id": {"$eq": document_id}}, namespace=self.namespace)
+                documents.delete(
+                    namespace=self.namespace,
+                    filter={"$and": [{"document_id": {"$eq": document_id}}, {"chunk_index": {"$gte": len(chunks)}}]},
+                )
             except pinecone.NotFoundError:
                 pass  # the namespace doesn't exist until the first upsert
-            if not chunks:
-                return 0
-            self.index.upsert(
-                vectors=[
-                    {
-                        "id": f"{document_id}:{i}",
-                        "values": [float(x) for x in vector],
-                        "metadata": {**chunk_metadata(document_id, i, metadata), "text": chunk},
-                    }
-                    for i, (chunk, vector) in enumerate(zip(chunks, vectors))
-                ],
-                namespace=self.namespace,
-                batch_size=PINECONE_UPSERT_BATCH,
-                show_progress=False,
-            )
         return len(chunks)
 
     def search(self, query: str, k: int = 5) -> list[SearchHit]:
         """The `k` chunks closest to `query`, nearest first."""
+        from pinecone import DenseVectorQuery
+
         vector = [float(x) for x in self.embed([query])[0]]
         with pinecone_errors():
-            result = self.index.query(top_k=k, vector=vector, namespace=self.namespace, include_metadata=True)
+            # An empty or missing namespace returns no matches, not an error.
+            result = self.index.documents.search(
+                namespace=self.namespace,
+                score_by=[DenseVectorQuery(field=self.vector_field, values=vector)],
+                top_k=k,
+                include_fields=["*"],
+            )
         hits = []
-        for match in result.matches:
-            meta = dict(match.metadata or {})
-            document_id = meta.pop("document_id")
-            chunk_index = int(meta.pop("chunk_index"))
-            text = meta.pop("text")
-            # The index uses cosine similarity (1 is identical); report distance like Chroma.
-            hits.append(SearchHit(document_id, chunk_index, text, meta, 1 - match.score))
+        for doc in result.matches:
+            fields = doc.to_dict()
+            for key in ("_id", "_score", self.vector_field):
+                fields.pop(key, None)
+            document_id = fields.pop("document_id")
+            chunk_index = int(fields.pop("chunk_index"))
+            text = fields.pop("text")
+            # The field's metric is cosine, so the score is cosine similarity (1 is identical);
+            # report distance like Chroma.
+            hits.append(SearchHit(document_id, chunk_index, text, fields, 1 - doc.score))
         return hits
 
     def stats(self):
@@ -301,27 +341,69 @@ class PineconeVectorStore:
         return summary.vector_count if summary else 0
 
     def check(self) -> dict:
-        """Confirm the index answers and has the embedding model's dimension, and describe it.
+        """Confirm the index answers, and describe it.
 
-        Calls Pinecone only, not OpenAI, so it costs nothing.
+        Calls Pinecone only, not OpenAI, so it costs nothing. The schema (vector
+        field, dimension, metric) is checked when the store opens; see
+        `pinecone_vector_field`.
         """
         started = time.perf_counter()
-        stats = self.stats()
-        if stats.dimension != EMBEDDING_DIMENSIONS:
-            raise VectorStoreConfigError(
-                f"The Pinecone index has dimension {stats.dimension}, but {EMBEDDING_MODEL} "
-                f"makes vectors of {EMBEDDING_DIMENSIONS}. Create an index with dimension {EMBEDDING_DIMENSIONS}."
-            )
-        summary = stats.namespaces.get(self.namespace)
+        summary = self.stats().namespaces.get(self.namespace)
         return {
             "backend": self.backend,
             "index": self.index_name,
             "namespace": self.namespace,
-            "dimension": stats.dimension,
+            "vector_field": self.vector_field,
+            "dimension": EMBEDDING_DIMENSIONS,
             "embedding_model": EMBEDDING_MODEL,
             "chunks": summary.vector_count if summary else 0,
             "latency_ms": round((time.perf_counter() - started) * 1000),
         }
+
+
+def pinecone_document_id(document_id: str, chunk_index: int) -> str:
+    """The chunk's Pinecone `_id`: "<document_id>:<chunk_index>".
+
+    Pinecone IDs must be ASCII and at most 512 characters. A document_id that
+    isn't printable ASCII is replaced by a hash of it, so the ID stays stable;
+    the real document_id is still stored in the chunk's fields.
+    """
+    if not (document_id.isascii() and document_id.isprintable()):
+        document_id = "sha256-" + hashlib.sha256(document_id.encode()).hexdigest()
+    return f"{document_id}:{chunk_index}"
+
+
+def pinecone_vector_field(schema) -> str:
+    """The name of the index's dense vector field, after checking the schema fits this app.
+
+    The schema must have exactly one dense vector field, with the embedding
+    model's dimension and the cosine metric, and no field that Pinecone fills
+    by embedding text itself (this app sends its own OpenAI embeddings).
+    """
+    fields = (schema.to_dict() if hasattr(schema, "to_dict") else dict(schema or {})).get("fields") or {}
+    dense = {name: spec for name, spec in fields.items() if spec.get("type") == "dense_vector"}
+    embedding = sorted(
+        name
+        for name, spec in fields.items()
+        if spec.get("type") == "semantic_text" or (spec.get("type") == "string" and spec.get("embed"))
+    )
+    create_hint = f"Create an index with one dense vector field of dimension {EMBEDDING_DIMENSIONS}, metric cosine."
+    if embedding:
+        raise VectorStoreConfigError(
+            f"The Pinecone index embeds text itself (fields {embedding}), but this app sends "
+            f"{EMBEDDING_MODEL} vectors. {create_hint}"
+        )
+    if len(dense) != 1:
+        raise VectorStoreConfigError(f"The Pinecone index has {len(dense)} dense vector fields, not 1. {create_hint}")
+    name, spec = next(iter(dense.items()))
+    if spec.get("dimension") != EMBEDDING_DIMENSIONS:
+        raise VectorStoreConfigError(
+            f"The Pinecone index has dimension {spec.get('dimension')}, but {EMBEDDING_MODEL} "
+            f"makes vectors of {EMBEDDING_DIMENSIONS}. {create_hint}"
+        )
+    if str(spec.get("metric", "")).lower() != "cosine":
+        raise VectorStoreConfigError(f"The Pinecone index uses metric {spec.get('metric')}, not cosine. {create_hint}")
+    return name
 
 
 VectorStore = ChromaVectorStore | PineconeVectorStore
@@ -358,11 +440,16 @@ def open_pinecone_store() -> PineconeVectorStore:
     size, overlap = chunk_settings()
     index_name = env["PINECONE_INDEX_NAME"]
     with pinecone_errors():
-        # Looks up the index's host, so a wrong key or name fails here.
-        index = Pinecone(api_key=env["PINECONE_API_KEY"]).index(name=index_name)
+        pc = Pinecone(api_key=env["PINECONE_API_KEY"])
+        # Reads the schema, so a wrong key or name, or an index this app can't
+        # write to, fails here rather than on the first upsert.
+        vector_field = pinecone_vector_field(pc.describe_index(index_name).schema)
+        index = pc.index(name=index_name)
     namespace = (os.getenv("PINECONE_NAMESPACE") or "").strip() or DEFAULT_PINECONE_NAMESPACE
-    store = PineconeVectorStore(index, open_embedder(env["OPENAI_API_KEY"]), namespace, index_name, size, overlap)
-    store.check()  # fail now, not on the first upsert, if the dimension is wrong
+    store = PineconeVectorStore(
+        index, open_embedder(env["OPENAI_API_KEY"]), namespace, index_name, size, overlap, vector_field
+    )
+    store.check()
     return store
 
 

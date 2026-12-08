@@ -1,9 +1,10 @@
 """Tests for the Pinecone store, the OpenAI embedder, backend selection and
 GET /health/vector-store.
 
-A fake Pinecone index and fake OpenAI client stand in for the real services,
-so these tests run offline, cost nothing and need no keys. The fakes accept
-the same arguments the pinecone 10.x and openai SDK calls take.
+A fake Pinecone index (its documents API) and a fake OpenAI client stand in
+for the real services, so these tests run offline, cost nothing and need no
+keys. The fakes accept the same arguments the pinecone 10.x and openai SDK
+calls take.
 """
 
 import math
@@ -37,53 +38,100 @@ def cosine(a, b):
     return dot / ((math.sqrt(sum(x * x for x in a)) * math.sqrt(sum(y * y for y in b))) or 1.0)
 
 
-class FakeIndex:
-    """In-memory stand-in for pinecone's Index, for the calls the store makes."""
+class FakeDocument:
+    """A search match, like pinecone's Document: id, score and to_dict()."""
 
-    def __init__(self, dimension=EMBEDDING_DIMENSIONS):
-        self.dimension = dimension
-        self.namespaces: dict[str, dict[str, dict]] = {}
+    def __init__(self, fields, score):
+        self.fields = dict(fields)
+        self.id = fields["_id"]
+        self.score = score
+
+    def to_dict(self):
+        return {**self.fields, "_score": self.score}
+
+
+def matches(document, condition):
+    """Evaluate the subset of Pinecone's filter language the store uses: $and, $eq, $gte."""
+    if "$and" in condition:
+        return all(matches(document, c) for c in condition["$and"])
+    (field, ops), = condition.items()
+    value = document.get(field)
+    for op, expected in ops.items():
+        if op == "$eq" and value != expected:
+            return False
+        if op == "$gte" and not (value is not None and value >= expected):
+            return False
+    return True
+
+
+class FakeDocuments:
+    """In-memory stand-in for pinecone's index.documents (the documents API)."""
+
+    def __init__(self, index):
+        self.index = index
         self.upsert_calls = []
-        self.error = None  # raised by every call when set
+        self.log = []  # ("upsert" | "delete", namespace), in call order
+        self.fail_items = False  # batch_upsert reports every item as failed
 
-    def _fail(self):
-        if self.error is not None:
-            raise self.error
+    def batch_upsert(self, *, namespace, documents, batch_size=50, show_progress=True):
+        self.index._fail()
+        self.upsert_calls.append({"documents": documents, "namespace": namespace, "batch_size": batch_size})
+        self.log.append(("upsert", namespace))
+        if self.fail_items:
+            error = pinecone.PineconeError("rejected")
+            return SimpleNamespace(
+                failed_item_count=len(documents), errors=[SimpleNamespace(error=error)]
+            )
+        ns = self.index.namespaces.setdefault(namespace, {})
+        for d in documents:
+            ns[d["_id"]] = dict(d)
+        return SimpleNamespace(failed_item_count=0, errors=[])
 
-    def upsert(self, *, vectors, namespace="", batch_size=None, show_progress=True):
-        self._fail()
-        self.upsert_calls.append({"vectors": vectors, "namespace": namespace, "batch_size": batch_size})
-        ns = self.namespaces.setdefault(namespace, {})
-        for v in vectors:
-            ns[v["id"]] = v
-
-    def delete(self, *, filter, namespace=""):
-        self._fail()
-        if namespace not in self.namespaces:
+    def delete(self, *, namespace, filter):
+        self.index._fail()
+        self.log.append(("delete", namespace))
+        if namespace not in self.index.namespaces:
             raise pinecone.NotFoundError("Namespace not found")
-        document_id = filter["document_id"]["$eq"]
-        ns = self.namespaces[namespace]
-        for vid in [vid for vid, v in ns.items() if v["metadata"]["document_id"] == document_id]:
-            del ns[vid]
+        ns = self.index.namespaces[namespace]
+        for doc_id in [i for i, d in ns.items() if matches(d, filter)]:
+            del ns[doc_id]
 
-    def query(self, *, top_k, vector, namespace="", include_metadata=False):
-        self._fail()
+    def search(self, *, namespace, score_by, top_k, include_fields=None):
+        self.index._fail()
+        # Like Pinecone, a namespace that doesn't exist yet has no matches rather than an error.
+        (clause,) = score_by
         scored = sorted(
-            (
-                SimpleNamespace(id=v["id"], score=cosine(vector, v["values"]), metadata=dict(v["metadata"]))
-                for v in self.namespaces.get(namespace, {}).values()
-            ),
+            (FakeDocument(d, cosine(clause.values, d[clause.field])) for d in self.index.namespaces.get(namespace, {}).values()),
             key=lambda m: m.score,
             reverse=True,
         )
         return SimpleNamespace(matches=scored[:top_k])
 
+
+class FakeIndex:
+    """In-memory stand-in for a schema-based pinecone Index, for the calls the store makes."""
+
+    def __init__(self):
+        self.namespaces: dict[str, dict[str, dict]] = {}
+        self.error = None  # raised by every call when set
+        self.documents = FakeDocuments(self)
+
+    def _fail(self):
+        if self.error is not None:
+            raise self.error
+
     def describe_index_stats(self):
         self._fail()
         return SimpleNamespace(
-            dimension=self.dimension,
-            namespaces={ns: SimpleNamespace(vector_count=len(vs)) for ns, vs in self.namespaces.items()},
+            namespaces={ns: SimpleNamespace(vector_count=len(ds)) for ns, ds in self.namespaces.items()},
         )
+
+
+def schema(**fields):
+    return {"fields": fields}
+
+
+DENSE = {"type": "dense_vector", "dimension": EMBEDDING_DIMENSIONS, "metric": "cosine"}
 
 
 @pytest.fixture
@@ -122,19 +170,21 @@ def test_search_finds_the_most_similar_document(store):
     assert hits[0].distance < hits[1].distance
 
 
-def test_upsert_sends_floats_ids_and_metadata_to_the_namespace(store, index):
+def test_upsert_sends_documents_with_floats_ids_and_fields_to_the_namespace(store, index):
     text = words(200)
     chunks = chunk_text(text)
     store.add_document("p1", text, {"source": "acme.txt", "title": "AI PM"})
 
-    call = index.upsert_calls[0]
+    call = index.documents.upsert_calls[0]
     assert call["namespace"] == NAMESPACE
     assert call["batch_size"] == vector_store.PINECONE_UPSERT_BATCH
-    assert [v["id"] for v in call["vectors"]] == [f"p1:{i}" for i in range(len(chunks))]
+    assert [d["_id"] for d in call["documents"]] == [f"p1:{i}" for i in range(len(chunks))]
     assert len(chunks) > 1
-    first = call["vectors"][0]
-    assert all(type(x) is float for x in first["values"])  # not numpy floats
-    assert first["metadata"] == {
+    first = dict(call["documents"][0])
+    vector = first.pop(vector_store.DEFAULT_PINECONE_VECTOR_FIELD)
+    assert all(type(x) is float for x in vector)  # not numpy floats
+    assert first == {
+        "_id": "p1:0",
         "title": "AI PM",
         "source": "acme.txt",
         "document_id": "p1",
@@ -143,10 +193,45 @@ def test_upsert_sends_floats_ids_and_metadata_to_the_namespace(store, index):
     }
 
 
+def test_upsert_uses_the_schemas_vector_field(index):
+    store = PineconeVectorStore(index, fake_embed, NAMESPACE, vector_field="dense")
+    store.add_document("p1", "AI product manager")
+
+    assert "dense" in index.documents.upsert_calls[0]["documents"][0]
+    assert [h.document_id for h in store.search("product manager")] == ["p1"]
+
+
+def test_non_ascii_document_ids_get_a_stable_ascii_id(store, index):
+    store.add_document("café-pm", "a posting")
+    store.add_document("café-pm", "a posting, edited")
+
+    (doc,) = index.namespaces[NAMESPACE].values()
+    assert doc["_id"].isascii() and doc["_id"].endswith(":0")
+    assert doc["document_id"] == "café-pm"
+    assert store.search("posting")[0].document_id == "café-pm"
+
+
+def test_new_chunks_are_upserted_before_old_ones_are_deleted(store, index):
+    store.add_document("p1", "a posting")
+
+    assert index.documents.log == [("upsert", NAMESPACE), ("delete", NAMESPACE)]
+
+
+def test_rejected_upsert_is_an_error_and_deletes_nothing(store, index):
+    store.add_document("p1", words(400))
+    before = store.count()
+    index.documents.fail_items = True
+
+    with pytest.raises(VectorStoreError, match="rejected"):
+        store.add_document("p1", "now a short posting")
+
+    assert store.count() == before
+
+
 def test_source_defaults_to_unknown(store, index):
     store.add_document("p1", "a posting")
 
-    assert index.upsert_calls[0]["vectors"][0]["metadata"]["source"] == "unknown"
+    assert index.documents.upsert_calls[0]["documents"][0]["source"] == "unknown"
 
 
 def test_reingesting_replaces_old_chunks(store):
@@ -176,6 +261,10 @@ def test_embedding_failure_keeps_the_old_version(index):
 
 def test_count_is_zero_before_anything_is_stored(store):
     assert store.count() == 0
+
+
+def test_search_before_anything_is_stored_returns_nothing(store):
+    assert store.search("anything") == []
 
 
 @pytest.mark.parametrize(
@@ -209,11 +298,36 @@ def test_check_reports_the_index(store):
     assert result["chunks"] == 1
 
 
-def test_check_rejects_an_index_of_the_wrong_dimension():
-    store = PineconeVectorStore(FakeIndex(dimension=384), fake_embed, NAMESPACE)
+# The index schema
 
-    with pytest.raises(VectorStoreConfigError, match="dimension 384"):
-        store.check()
+
+def test_vector_field_is_found_in_the_schema():
+    assert vector_store.pinecone_vector_field(schema(embedding=DENSE, title={"type": "string"})) == "embedding"
+
+
+def test_vector_field_accepts_the_sdks_schema_object():
+    from pinecone.models.indexes.schema import DenseVectorField, IndexSchema
+
+    s = IndexSchema(fields={"values": DenseVectorField(dimension=EMBEDDING_DIMENSIONS, metric="cosine")})
+
+    assert vector_store.pinecone_vector_field(s) == "values"
+
+
+@pytest.mark.parametrize(
+    "fields, message",
+    [
+        ({}, "0 dense vector fields"),
+        ({"a": DENSE, "b": DENSE}, "2 dense vector fields"),
+        ({"v": {**DENSE, "dimension": 384}}, "dimension 384"),
+        ({"v": {**DENSE, "metric": "dotproduct"}}, "metric dotproduct"),
+        ({"v": DENSE, "body": {"type": "string", "embed": {"model": "llama-text-embed-v2"}}}, "embeds text itself"),
+        ({"body": {"type": "semantic_text"}}, "embeds text itself"),
+    ],
+    ids=["no-vector", "two-vectors", "wrong-dimension", "wrong-metric", "embedded-string", "semantic-text"],
+)
+def test_vector_field_rejects_schemas_this_app_cant_use(fields, message):
+    with pytest.raises(VectorStoreConfigError, match=message):
+        vector_store.pinecone_vector_field(schema(**fields))
 
 
 # OpenAIEmbedder
@@ -296,6 +410,10 @@ def test_pinecone_backend_connects_with_env_settings(clean_store_cache, monkeypa
         def __init__(self, api_key):
             opened["api_key"] = api_key
 
+        def describe_index(self, name):
+            opened["described"] = name
+            return SimpleNamespace(schema=schema(my_vector=DENSE))
+
         def index(self, name):
             opened["name"] = name
             return index
@@ -304,10 +422,30 @@ def test_pinecone_backend_connects_with_env_settings(clean_store_cache, monkeypa
 
     store = vector_store.get_store()
 
-    assert opened == {"api_key": "pc-test-key", "name": "postings-index"}
+    assert opened == {"api_key": "pc-test-key", "described": "postings-index", "name": "postings-index"}
     assert isinstance(store, PineconeVectorStore)
     assert store.namespace == vector_store.DEFAULT_PINECONE_NAMESPACE
+    assert store.vector_field == "my_vector"
     assert store.embed.model == EMBEDDING_MODEL
+
+
+def test_pinecone_backend_rejects_an_unusable_schema_at_startup(clean_store_cache, monkeypatch):
+    for name, value in [("VECTOR_STORE", "pinecone"), ("PINECONE_API_KEY", "k"), ("PINECONE_INDEX_NAME", "i"), ("OPENAI_API_KEY", "k")]:
+        monkeypatch.setenv(name, value)
+
+    class FakePinecone:
+        def __init__(self, api_key):
+            pass
+
+        def describe_index(self, name):
+            return SimpleNamespace(schema=schema(v={**DENSE, "dimension": 384}))
+
+    monkeypatch.setattr(pinecone, "Pinecone", FakePinecone)
+
+    result = vector_store.check_vector_store()
+
+    assert result["status"] == "error"
+    assert "dimension 384" in result["detail"]
 
 
 def test_health_endpoint_reports_a_reachable_store(monkeypatch, store):

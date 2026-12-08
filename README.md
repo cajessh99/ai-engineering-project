@@ -9,12 +9,12 @@ Render. The capstone project for later in the course is described in [PROJECT.md
 
 | File | What it is |
 | --- | --- |
-| `main.py` | The FastAPI app: `/ask`, `/ingest`, `/health`, structured output, validation guardrail |
+| `main.py` | The FastAPI app: `/ask` (with retrieval), `/ingest`, `/health`, structured output, validation guardrail |
 | `vector_store.py` | Chunking, embeddings and the vector store behind `/ingest`: Pinecone or Chroma |
 | `costs.py` | Per-model prices and the cost estimate |
 | `demo_page.py` | Streamlit page that calls `/ask` |
 | `frontend/` | Next.js chat UI with streaming answers |
-| `test_main.py` | Tests for `/ask`, using a fake Claude client |
+| `test_main.py` | Tests for `/ask`, using a fake Claude client and a fake vector store |
 | `test_ingest.py` | Tests for `/ingest`, chunking and the Chroma store, using a fake embedder |
 | `test_pinecone_store.py` | Tests for the Pinecone store and `/health/vector-store`, using fake Pinecone and OpenAI clients |
 | `render.yaml` | Render Blueprint for the API and the Streamlit page |
@@ -91,7 +91,8 @@ set `API_URL` or change the URL in the page's sidebar.
 ## Try it with curl
 
 Set `API` to the local or the live URL, then run the requests. Each `/ask` request is a
-real, paid Claude call (a fraction of a cent).
+real, paid Claude call (a fraction of a cent) plus one OpenAI embeddings call. `/ask`
+answers only from ingested postings, so run the `/ingest` request first.
 
 **Git Bash** (or macOS/Linux):
 
@@ -104,17 +105,17 @@ curl -s $API/health
 # A JSON answer with answer, tokens_used and cost_usd
 curl -s -X POST $API/ask \
   -H "Content-Type: application/json" \
-  -d '{"question": "What is RAG in one sentence?"}' | python -m json.tool
+  -d '{"question": "Which roles are remote?"}' | python -m json.tool
 
 # Guardrail demo: the first answer is malformed on purpose, validation catches it, the retry passes
 curl -s -X POST $API/ask \
   -H "Content-Type: application/json" \
-  -d '{"question": "What is RAG in one sentence?", "force_bad": true}' | python -m json.tool
+  -d '{"question": "Which roles are remote?", "force_bad": true}' | python -m json.tool
 
 # Streaming answer, printed as events arrive
 curl -N -X POST $API/ask \
   -H "Content-Type: application/json" \
-  -d '{"question": "What is RAG in one sentence?", "stream": true}'
+  -d '{"question": "Which roles are remote?", "stream": true}'
 
 # Is the vector store (Pinecone or Chroma) reachable and set up right? Free.
 curl -s $API/health/vector-store | python -m json.tool
@@ -135,9 +136,9 @@ one line per request, with the quotes inside the JSON escaped:
 $API = "http://127.0.0.1:8000"       # or https://ask-api-tyer.onrender.com
 
 curl.exe -s "$API/health"
-curl.exe -s -X POST "$API/ask" -H "Content-Type: application/json" -d '{\"question\": \"What is RAG in one sentence?\"}'
-curl.exe -s -X POST "$API/ask" -H "Content-Type: application/json" -d '{\"question\": \"What is RAG in one sentence?\", \"force_bad\": true}'
-curl.exe -N -X POST "$API/ask" -H "Content-Type: application/json" -d '{\"question\": \"What is RAG in one sentence?\", \"stream\": true}'
+curl.exe -s -X POST "$API/ask" -H "Content-Type: application/json" -d '{\"question\": \"Which roles are remote?\"}'
+curl.exe -s -X POST "$API/ask" -H "Content-Type: application/json" -d '{\"question\": \"Which roles are remote?\", \"force_bad\": true}'
+curl.exe -N -X POST "$API/ask" -H "Content-Type: application/json" -d '{\"question\": \"Which roles are remote?\", \"stream\": true}'
 curl.exe -s "$API/health/vector-store"
 curl.exe -s -X POST "$API/ingest" -H "Content-Type: application/json" -d '{\"document_id\": \"example-1\", \"text\": \"AI Product Manager. Own the roadmap for LLM features. Remote.\", \"metadata\": {\"source\": \"example-1.txt\"}}'
 curl.exe -s "$API/debug/retrieve?q=remote+AI+PM+roles"
@@ -191,9 +192,38 @@ lose them: the free plan's disk is wiped on every redeploy and restart.
 | GET | `/` | `{"message": "Hello, world!"}` |
 | GET | `/health` | `{"status": "ok"}` |
 | GET | `/health/vector-store` | Whether the vector store is reachable and set up right (see below) |
-| POST | `/ask` | Claude's answer to a question |
+| POST | `/ask` | Claude's answer to a question, grounded in the ingested postings |
 | POST | `/ingest` | Chunks, embeds and stores one document in the vector store |
 | GET | `/debug/retrieve?q=...` | The chunks retrieval finds for a question, without calling Claude |
+
+### How `/ask` answers
+
+`/ask` is retrieval-augmented. For each question it:
+
+1. Embeds the question with `text-embedding-3-small` (the same model `/ingest` uses).
+   Only the question is embedded, not the `history`.
+2. Retrieves the 5 closest chunks (`ASK_RETRIEVE_K` in `main.py`) from the vector store.
+3. Puts them in the grounding prompt below, in place of the bare question, and sends it
+   to Claude after the `history`.
+4. Returns Claude's answer with `retrieved_chunk_ids`, the chunks it was given.
+
+The grounding prompt (`GROUNDING_TEMPLATE` in `main.py`):
+
+```text
+Answer using ONLY the context below.
+If the context does not contain the answer, say:
+"I don't have enough information to answer that."
+Cite the document_id of each chunk you used.
+
+Context:
+{retrieved_chunks}
+
+Question: {question}
+```
+
+Each chunk in `{retrieved_chunks}` is headed `[document_id: <id> | chunk <n>]`, most
+similar first. When retrieval finds nothing, the context reads `(No chunks were
+retrieved.)`, and Claude should give the fixed refusal sentence.
 
 ### `/ask` request
 
@@ -212,7 +242,7 @@ Pydantic, so `answer` always has the same fields:
 ```json
 {
   "answer": {
-    "answer": "RAG (Retrieval-Augmented Generation) is a technique where a language model retrieves relevant information from an external source and uses it to generate grounded answers.",
+    "answer": "The AI Product Manager role at example-1 is remote [example-1].",
     "confidence": "high",
     "sources_needed": false
   },
@@ -222,7 +252,8 @@ Pydantic, so `answer` always has the same fields:
   "usage": {"input_tokens": 420, "output_tokens": 91, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0},
   "latency_ms": 1980,
   "attempts": 1,
-  "validation_errors": []
+  "validation_errors": [],
+  "retrieved_chunk_ids": ["example-1:0"]
 }
 ```
 
@@ -236,6 +267,7 @@ Pydantic, so `answer` always has the same fields:
 | `latency_ms` | Time from request to finished answer |
 | `attempts` | Calls to Claude it took to get a valid answer |
 | `validation_errors` | What each rejected attempt got wrong; empty when the first answer was valid |
+| `retrieved_chunk_ids` | The chunks put in the prompt, as `document_id:chunk_index`, most similar first |
 
 ### Validation guardrail
 
@@ -263,7 +295,7 @@ on a `data:` line:
 | Event | Meaning |
 | --- | --- |
 | `{"type": "text", "text": "..."}` | The next piece of the answer |
-| `{"type": "done", "tokens_used": ..., "cost_usd": ..., ...}` | The answer is complete, with the same usage fields as a JSON answer |
+| `{"type": "done", "tokens_used": ..., "cost_usd": ..., "retrieved_chunk_ids": [...], ...}` | The answer is complete, with the same usage fields and chunk IDs as a JSON answer |
 | `{"type": "error", "message": "..."}` | The answer failed or was cut off partway |
 
 ### Errors
@@ -274,8 +306,8 @@ Errors come back as an HTTP status with a `detail` message:
 | --- | --- |
 | 422 | Invalid request (for example an empty question, or `force_bad` with `stream`), or Claude declined to answer |
 | 429 | Rate limited by the Anthropic API |
-| 500 | No API key set, or the key is invalid |
-| 502 | The Anthropic API failed, the answer was cut off, or it failed validation twice |
+| 500 | No API key set, or the key is invalid (Anthropic, OpenAI or the vector store's), or the vector store is misconfigured |
+| 502 | The Anthropic API, OpenAI embeddings or the vector store failed, the answer was cut off, or it failed validation twice |
 
 ### Vector store setup
 
@@ -293,9 +325,18 @@ compared: changing it means a new index and ingesting everything again.
 
 To use Pinecone:
 
-1. In the Pinecone console, create a serverless index with **dimension 1536** and metric
-   **cosine** (the console's `text-embedding-3-small` preset sets both). The app doesn't
-   create indexes.
+1. Create the index once, from the project folder with `PINECONE_API_KEY` and
+   `PINECONE_INDEX_NAME` in `.env`. The app never creates it:
+
+   ```powershell
+   .venv\Scripts\python.exe -c "import os; from dotenv import load_dotenv; load_dotenv('.env'); from pinecone import Pinecone; Pinecone(api_key=os.environ['PINECONE_API_KEY']).indexes.create(name=os.environ['PINECONE_INDEX_NAME'], schema={'fields': {'embedding': {'type': 'dense_vector', 'dimension': 1536, 'metric': 'cosine'}}}, timeout=180)"
+   ```
+
+   This makes a serverless index (AWS us-east-1) whose only field is `embedding`, a
+   1536-dimension cosine vector that the app fills with its own OpenAI embeddings.
+   **Don't use the console's `text-embedding-3-small` preset.** It makes an index that
+   embeds text itself and has no field for the app's vectors, and the app rejects it at
+   startup.
 2. Put the settings in `.env` locally, and in `ask-api`'s **Environment** tab on Render:
 
    ```
@@ -321,6 +362,7 @@ returns 200:
   "backend": "pinecone",
   "index": "postings",
   "namespace": "postings",
+  "vector_field": "embedding",
   "dimension": 1536,
   "embedding_model": "text-embedding-3-small",
   "chunks": 12,
@@ -329,7 +371,8 @@ returns 200:
 ```
 
 Otherwise it returns 503 with the reason, such as a missing setting, a rejected key, a
-missing index or the wrong dimension. Keys never appear in the response or the logs.
+missing index, or a schema the app can't write to (no 1536-dimension cosine vector field,
+or a field Pinecone embeds itself). Keys never appear in the response or the logs.
 
 ### `/ingest`
 
