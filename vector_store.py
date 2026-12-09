@@ -133,12 +133,19 @@ class SearchHit:
     chunk_index: int
     text: str
     metadata: Metadata  # includes "source"
-    distance: float  # cosine distance: 0 is identical, larger is less similar
+    # Cosine distance: 0 is identical, larger is less similar. None when the
+    # chunk wasn't found by embedding search (a keyword-only hybrid hit, or
+    # a chunk read by `all_chunks`).
+    distance: float | None
+    # Set by hybrid search (hybrid.py): the BM25 score, None when no query word
+    # matched, and the reciprocal-rank-fusion score the results are ordered by.
+    keyword_score: float | None = None
+    fused_score: float | None = None
 
     @property
-    def similarity(self) -> float:
-        """Cosine similarity: 1 is identical, 0 unrelated."""
-        return 1 - self.distance
+    def similarity(self) -> float | None:
+        """Cosine similarity: 1 is identical, 0 unrelated. None when there's no distance."""
+        return None if self.distance is None else 1 - self.distance
 
 
 class OpenAIEmbedder:
@@ -214,6 +221,17 @@ class ChromaVectorStore:
             document_id = meta.pop("document_id")
             chunk_index = meta.pop("chunk_index")
             hits.append(SearchHit(document_id, chunk_index, text, meta, distance))
+        return hits
+
+    def all_chunks(self) -> list[SearchHit]:
+        """Every stored chunk, with no distance: the corpus for keyword search."""
+        result = self.collection.get(include=["documents", "metadatas"])
+        hits = []
+        for text, meta in zip(result["documents"], result["metadatas"]):
+            meta = dict(meta)
+            document_id = meta.pop("document_id")
+            chunk_index = int(meta.pop("chunk_index"))
+            hits.append(SearchHit(document_id, chunk_index, text, meta, None))
         return hits
 
     def count(self) -> int:
@@ -346,17 +364,45 @@ class PineconeVectorStore:
                 include_fields=["*"],
                 filter=where,
             )
+        # The field's metric is cosine, so the score is cosine similarity (1 is identical);
+        # report distance like Chroma.
+        return [self.to_hit(doc.to_dict(), 1 - doc.score) for doc in result.matches]
+
+    def to_hit(self, fields: dict, distance: float | None) -> SearchHit:
+        """A stored Pinecone document as a SearchHit, without its vector or internal fields."""
+        fields = dict(fields)
+        for key in ("_id", "_score", self.vector_field):
+            fields.pop(key, None)
+        document_id = fields.pop("document_id")
+        chunk_index = int(fields.pop("chunk_index"))
+        text = fields.pop("text")
+        return SearchHit(document_id, chunk_index, text, fields, distance)
+
+    def all_chunks(self) -> list[SearchHit]:
+        """Every chunk in the namespace, with no distance: the corpus for keyword search.
+
+        A filtered fetch, page by page. Every chunk has a chunk_index of 0 or
+        more, so the filter matches them all.
+        """
+        import pinecone
+
         hits = []
-        for doc in result.matches:
-            fields = doc.to_dict()
-            for key in ("_id", "_score", self.vector_field):
-                fields.pop(key, None)
-            document_id = fields.pop("document_id")
-            chunk_index = int(fields.pop("chunk_index"))
-            text = fields.pop("text")
-            # The field's metric is cosine, so the score is cosine similarity (1 is identical);
-            # report distance like Chroma.
-            hits.append(SearchHit(document_id, chunk_index, text, fields, 1 - doc.score))
+        token = None
+        with pinecone_errors():
+            try:
+                while True:
+                    response = self.index.documents.fetch(
+                        namespace=self.namespace,
+                        filter={"chunk_index": {"$gte": 0}},
+                        include_fields=["*"],
+                        pagination_token=token,
+                    )
+                    hits.extend(self.to_hit(doc.to_dict(), None) for doc in response.documents.values())
+                    if response.pagination is None:
+                        break
+                    token = response.pagination.next
+            except pinecone.NotFoundError:
+                return []  # the namespace doesn't exist until the first upsert
         return hits
 
     def stats(self):

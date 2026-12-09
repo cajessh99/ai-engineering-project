@@ -88,8 +88,8 @@ def test_smaller_chunks_make_more_chunks_and_the_right_doc_ranks_first(corpus):
     docs, questions = corpus
     cases = eval_retrieval.load_cases(questions)
     paths = sorted(docs.glob("*.txt"))
-    big = eval_retrieval.evaluate_setting(paths, cases, ChunkSetting(800, 100), [1, 3], fake_embed)
-    small = eval_retrieval.evaluate_setting(paths, cases, ChunkSetting(100, 20), [1, 3], fake_embed)
+    [big] = eval_retrieval.evaluate_setting(paths, cases, ChunkSetting(800, 100), [1, 3], fake_embed)
+    [small] = eval_retrieval.evaluate_setting(paths, cases, ChunkSetting(100, 20), [1, 3], fake_embed)
     assert small.chunks > big.chunks
     assert big.scores["k=1"] == {"hit_rate": 1.0, "mrr": 1.0}
     assert [q.rank for q in big.questions] == [1, 1]
@@ -105,7 +105,7 @@ def test_main_prints_a_table_and_saves_json_without_document_text(corpus, tmp_pa
     )
     assert code == 0
     printed = capsys.readouterr().out
-    assert "| 800/100 |" in printed and "| 100/20 |" in printed
+    assert "| dense | 800/100 |" in printed and "| dense | 100/20 |" in printed
     saved = json.loads(out.read_text(encoding="utf-8"))
     assert [r["chunk_size"] for r in saved["results"]] == [800, 100]
     assert saved["documents"] == ["pay.txt", "remote.txt"]
@@ -117,3 +117,14 @@ def test_main_rejects_an_expected_source_that_is_not_a_document(corpus, tmp_path
     questions = tmp_path / "bad.json"
     questions.write_text(json.dumps([{"question": "q", "expected_source": "missing.txt"}]), encoding="utf-8")
     assert eval_retrieval.main(["--docs", str(docs), "--questions", str(questions)], embed=fake_embed) == 2
+
+
+def test_hybrid_mode_scores_alongside_dense_from_one_index(corpus):
+    docs, questions = corpus
+    cases = eval_retrieval.load_cases(questions)
+    results = eval_retrieval.evaluate_setting(
+        sorted(docs.glob("*.txt")), cases, ChunkSetting(800, 100), [1], fake_embed, ["dense", "hybrid"]
+    )
+    assert [r.mode for r in results] == ["dense", "hybrid"]
+    assert results[0].chunks == results[1].chunks
+    assert results[1].scores["k=1"]["hit_rate"] == 1.0

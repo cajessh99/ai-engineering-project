@@ -258,10 +258,13 @@ def test_retrieve_returns_the_closest_chunks_first(store, no_claude):
         "document_id": "acme-1",
         "chunk_index": 0,
         "similarity": first["similarity"],
+        "keyword_score": None,
+        "fused_score": None,
         "source": "acme.txt",
         "metadata": {"company": "Acme"},
         "text": "AI product manager for an LLM evaluation platform",
     }
+    assert body["retrieval"] == "dense"
     assert second["document_id"] == "globex-2"
     assert 1 >= first["similarity"] > second["similarity"]
 

@@ -88,7 +88,7 @@ def test_ask_posts_the_question_to_the_api(api):
     (call,) = api.calls
     assert call["method"] == "POST"
     assert call["url"] == "https://example-api.onrender.com/ask"
-    assert call["json"] == {"question": "Which roles are remote?", "force_bad": False}
+    assert call["json"] == {"question": "Which roles are remote?", "force_bad": False, "retrieval": "dense"}
 
 
 def test_grounded_answer_shows_its_citations(api):
@@ -187,3 +187,23 @@ def test_empty_source_sends_no_filter(api):
     ask(run_page())
 
     assert "filter" not in api.calls[0]["json"]
+
+
+def test_retrieval_defaults_to_dense(api):
+    api.responses.append((200, GROUNDED))
+
+    at = ask(run_page())
+
+    assert api.calls[0]["json"]["retrieval"] == "dense"
+    assert any("by Dense (embeddings) retrieval" in c.value for c in at.caption)
+
+
+def test_hybrid_retrieval_is_sent_and_shown(api):
+    api.responses.append((200, {**GROUNDED, "retrieval": "hybrid"}))
+    at = run_page()
+
+    at.radio(key="retrieval").set_value("hybrid")
+    at = ask(at)
+
+    assert api.calls[0]["json"]["retrieval"] == "hybrid"
+    assert any("by Hybrid (embeddings + keywords) retrieval" in c.value for c in at.caption)

@@ -181,6 +181,7 @@ model, so it doesn't touch Pinecone, and it makes no Claude calls:
 
 ```bash
 python eval_retrieval.py --docs path/to/northwind-sample-docs --settings 800:100 300:50 1500:200 -k 1 3 5
+python eval_retrieval.py --docs path/to/northwind-sample-docs --modes dense hybrid   # also compare hybrid search
 ```
 
 Results and what they mean: [`docs/chunk-size-comparison.md`](docs/chunk-size-comparison.md).
@@ -286,6 +287,9 @@ answers have no schema, so there the prompt alone asks for the line.
 | `stream` | boolean | `false` | Stream the answer as server-sent events (the chat UI uses this) |
 | `force_bad` | boolean | `false` | Guardrail demo, JSON mode only (see below) |
 | `filter` | object | `{}` | Retrieve only chunks whose metadata matches every key, such as `{"source": "doc3_security.txt"}` or `{"company": "Acme", "remote": true}`. Values are strings, numbers or booleans; `text` can't be used. See [Metadata filtering](#metadata-filtering) |
+| `retrieval` | `"dense"` or `"hybrid"` | `"dense"` | How chunks are retrieved: embeddings only, or embeddings fused with BM25 keyword search. See [Hybrid search](#hybrid-search) |
+
+The JSON response and the stream's `done` event echo `retrieval`.
 
 ### Metadata filtering
 
@@ -315,6 +319,38 @@ curl -s -X POST $API/ask -H "Content-Type: application/json" \
 
 A filter that matches nothing retrieves no chunks, so Claude gives the refusal. The
 Streamlit page's **Only search this source** box sends `{"source": ...}`.
+
+### Hybrid search
+
+Embedding search matches meaning, so it can miss a chunk whose answer is one sentence among
+unrelated text, even when the sentence uses the question's exact words. Keyword search
+(BM25) scores those exact words. With `"retrieval": "hybrid"` (or `mode=hybrid` on
+`/debug/retrieve`), the API runs both and merges the two rankings by reciprocal rank
+fusion (RRF):
+
+1. Embedding search returns the top `max(20, 4k)` chunks.
+2. BM25 scores every stored chunk against the question and keeps its top `max(20, 4k)`.
+   Words are lowercased, stopwords are dropped and plurals are folded, so "injury" matches
+   "injuries". The same metadata `filter` applies.
+3. Each chunk scores `1/(60 + rank)` in each list it appears in. The top `k` by total go to
+   Claude.
+
+RRF uses only ranks, so BM25 scores and cosine similarities never need a common scale. The
+BM25 index is built in memory from every stored chunk on first use, rebuilt after each
+`/ingest`, and reloaded at least once a minute. That suits hundreds to a few thousand
+chunks. Why it runs in the app and not in Pinecone is in
+[ADR 0002](docs/adr/0002-hybrid-search-in-app-bm25.md).
+
+Measured on the Northwind docs, hybrid matched or beat dense at every chunk size and k, and
+fixed every dense miss ([full results](docs/chunk-size-comparison.md#hybrid-search)):
+
+| Chunk size | Dense hit@5 / MRR@5 | Hybrid hit@5 / MRR@5 |
+| --- | --- | --- |
+| 800/100 (live) | 94% / 0.882 | **100% / 0.912** |
+| 300/50 | 100% / 0.941 | **100% / 0.971** |
+| 1500/200 | 88% / 0.824 | **100% / 0.912** |
+
+The Streamlit page's **Retrieval** switch sends `dense` or `hybrid`.
 
 ### JSON response (the default)
 
@@ -499,17 +535,21 @@ embeddings call.
 | `q` | required | The question. Missing or blank returns 400 |
 | `k` | `5` | How many chunks to return, 1–20 |
 | `filter` | none | Metadata filter as JSON, such as `{"source": "doc3_security.txt"}`, the same as `/ask`'s. Invalid JSON or values return 400 |
+| `mode` | `dense` | `dense` or `hybrid`, the same as `/ask`'s `retrieval`. Hybrid chunks also carry `keyword_score` (BM25, `null` when no word matched) and `fused_score` (the RRF score they're ordered by); `similarity` is `null` for a chunk only keyword search found |
 
 ```json
 {
   "query": "remote AI PM roles",
   "backend": "chroma",
   "embedding_model": "text-embedding-3-small",
+  "retrieval": "dense",
   "chunks": [
     {
       "document_id": "example-1",
       "chunk_index": 0,
       "similarity": 0.4445,
+      "keyword_score": null,
+      "fused_score": null,
       "source": "example-1.txt",
       "metadata": {},
       "text": "AI Product Manager. Own the roadmap for LLM features. Remote."
@@ -522,8 +562,8 @@ embeddings call.
 `similarity` is cosine similarity: 1 is identical, 0 is unrelated. With
 `text-embedding-3-small`, a relevant chunk often scores only 0.3–0.6, so compare scores
 with each other rather than against a fixed bar. The question is in the URL, so the server
-strips query strings from its access log, and its own log line holds only `k`, the hit
-count and timing.
+strips query strings from its access log, and its own log line holds only the mode, `k`,
+the hit count and timing.
 
 ## Model and cost
 

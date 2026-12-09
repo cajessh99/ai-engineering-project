@@ -1,4 +1,4 @@
-"""Score retrieval alone at several chunk sizes: hit rate@k and MRR.
+"""Score retrieval alone at several chunk sizes and retrieval modes: hit rate@k and MRR.
 
 For each chunk setting it builds a throwaway in-memory Chroma index of the
 documents in `--docs`, chunked by the app's own `chunk_text` and embedded with
@@ -15,6 +15,7 @@ of a cent.
 
     python eval_retrieval.py --docs path/to/northwind-sample-docs
     python eval_retrieval.py --docs ... --settings 800:100 300:50 1500:200 -k 1 3 5 --out evals/results/run.json
+    python eval_retrieval.py --docs ... --modes dense hybrid
 
 Only sample documents and job postings belong here, never profile.md.
 """
@@ -28,12 +29,14 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 
+import hybrid
 import vector_store
 from ingest_folder import IngestError, find_files
 from vector_store import ChromaVectorStore, Embedder
 
 DEFAULT_SETTINGS = ["800:100", "300:50"]
 DEFAULT_KS = [1, 3, 5]
+DEFAULT_MODES = ["dense"]
 DEFAULT_QUESTIONS = Path(__file__).parent / "evals" / "northwind_questions.json"
 
 
@@ -63,6 +66,7 @@ class QuestionResult:
 
 @dataclass
 class SettingResult:
+    mode: str  # retrieval mode: dense or hybrid
     chunk_size: int
     chunk_overlap: int
     chunks: int
@@ -131,26 +135,43 @@ def score(results: list[QuestionResult], k: int) -> dict[str, float]:
     }
 
 
-# Returns the ranked sources for one question; later retrieval modes (hybrid, rerank) plug in here.
-Searcher = Callable[[ChromaVectorStore, str, int], list[str]]
+# Returns the ranked sources for one question.
+Searcher = Callable[[str, int], list[str]]
 
 
-def dense_sources(store: ChromaVectorStore, question: str, k: int) -> list[str]:
-    return [hit.metadata["source"] for hit in store.search(question, k)]
+def searcher(store: ChromaVectorStore, mode: str) -> Searcher:
+    """Ranked sources for a question, by the retrieval mode the API offers."""
+    if mode == "dense":
+        return lambda question, k: [hit.metadata["source"] for hit in store.search(question, k)]
+    if mode == "hybrid":
+        keyword_index = hybrid.BM25Index(store.all_chunks())
+        return lambda question, k: [
+            hit.metadata["source"] for hit in hybrid.hybrid_search(store, keyword_index, question, k)
+        ]
+    raise ValueError(f"unknown mode {mode!r}")
 
 
 def evaluate_setting(
     docs: list[Path], cases: list[Case], setting: ChunkSetting, ks: list[int], embed: Embedder,
-    search: Searcher = dense_sources,
-) -> SettingResult:
+    modes: list[str] = DEFAULT_MODES,
+) -> list[SettingResult]:
+    """One result per mode, all from one index built at `setting`."""
     store = build_store(docs, setting, embed)
+    return [evaluate_mode(store, cases, setting, ks, mode) for mode in modes]
+
+
+def evaluate_mode(
+    store: ChromaVectorStore, cases: list[Case], setting: ChunkSetting, ks: list[int], mode: str
+) -> SettingResult:
     stored = store.collection.get(include=["documents"])["documents"]
+    search = searcher(store, mode)
     k_max = max(ks)
     questions = []
     for case in cases:
-        sources = search(store, case.question, k_max)
+        sources = search(case.question, k_max)
         questions.append(QuestionResult(case.question, case.expected_source, first_rank(sources, case.expected_source), sources))
     return SettingResult(
+        mode=mode,
         chunk_size=setting.size,
         chunk_overlap=setting.overlap,
         chunks=len(stored),
@@ -162,11 +183,11 @@ def evaluate_setting(
 
 def results_table(results: list[SettingResult], ks: list[int]) -> str:
     """A Markdown table: one row per setting, hit rate and MRR at each k."""
-    header = "| chunk size/overlap | chunks | avg chars | " + " | ".join(f"hit@{k} | MRR@{k}" for k in ks) + " |"
-    divider = "|" + "---|" * (3 + 2 * len(ks))
+    header = "| mode | chunk size/overlap | chunks | avg chars | " + " | ".join(f"hit@{k} | MRR@{k}" for k in ks) + " |"
+    divider = "|" + "---|" * (4 + 2 * len(ks))
     rows = []
     for r in results:
-        cells = [f"{r.chunk_size}/{r.chunk_overlap}", str(r.chunks), str(r.avg_chunk_chars)]
+        cells = [r.mode, f"{r.chunk_size}/{r.chunk_overlap}", str(r.chunks), str(r.avg_chunk_chars)]
         for k in ks:
             s = r.scores[f"k={k}"]
             cells += [f"{s['hit_rate']:.0%}", f"{s['mrr']:.3f}"]
@@ -184,6 +205,8 @@ def main(argv: list[str] | None = None, embed: Embedder | None = None) -> int:
     parser.add_argument("--questions", type=Path, default=DEFAULT_QUESTIONS, help="JSON list of question/expected_source.")
     parser.add_argument("--settings", nargs="+", type=parse_setting, default=[parse_setting(s) for s in DEFAULT_SETTINGS],
                         metavar="SIZE:OVERLAP", help=f"Chunk settings to compare (default {' '.join(DEFAULT_SETTINGS)}).")
+    parser.add_argument("--modes", nargs="+", choices=hybrid.MODES, default=DEFAULT_MODES,
+                        help="Retrieval modes to compare (default dense).")
     parser.add_argument("-k", nargs="+", type=int, default=DEFAULT_KS, help=f"Cutoffs to score at (default {DEFAULT_KS}).")
     parser.add_argument("--out", type=Path, help="Also save the scores and per-question ranks as JSON.")
     args = parser.parse_args(argv)
@@ -218,14 +241,14 @@ def main(argv: list[str] | None = None, embed: Embedder | None = None) -> int:
     caching = CachingEmbedder(embed)
 
     print(f"{len(docs)} documents, {len(cases)} questions, model {vector_store.EMBEDDING_MODEL}\n")
-    results = [evaluate_setting(docs, cases, s, ks, caching) for s in args.settings]
+    results = [r for s in args.settings for r in evaluate_setting(docs, cases, s, ks, caching, args.modes)]
     print(results_table(results, ks))
 
     k_report = max(ks)
     for r in results:
         missed = misses(r, k_report)
         if missed:
-            print(f"\nMissed at {r.chunk_size}/{r.chunk_overlap}, k={k_report}:")
+            print(f"\nMissed by {r.mode} at {r.chunk_size}/{r.chunk_overlap}, k={k_report}:")
             for q in missed:
                 print(f"  - {q.question}  (expected {q.expected_source}, got {q.retrieved_sources[:k_report]})")
     print(f"\nTexts embedded: {caching.texts_embedded}")

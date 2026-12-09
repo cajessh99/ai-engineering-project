@@ -16,6 +16,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, StringConstraints, ValidationError, model_validator
 
+import hybrid
 import vector_store
 from costs import estimate_cost_usd, usage_summary
 
@@ -118,6 +119,9 @@ app.add_middleware(
 )
 
 
+RetrievalMode = Literal["dense", "hybrid"]
+
+
 class Turn(BaseModel):
     role: Literal["user", "assistant"]
     content: Annotated[str, StringConstraints(min_length=1, max_length=MAX_TURN_CHARS)]
@@ -138,6 +142,9 @@ class AskRequest(BaseModel):
     # Optional: retrieve only chunks whose metadata matches every key, such as
     # {"source": "doc3_security.txt"} or {"company": "Acme"}.
     filter: vector_store.SearchFilter = Field(default_factory=dict, max_length=MAX_FILTER_KEYS)
+    # "dense": embedding search only. "hybrid": embedding search fused with BM25
+    # keyword search, which catches exact terms a long chunk's embedding dilutes.
+    retrieval: RetrievalMode = "dense"
 
     @model_validator(mode="after")
     def check_history(self):
@@ -232,8 +239,9 @@ class AnswerStats(BaseModel):
 class AskResponse(AnswerStats):
     answer: StructuredAnswer
     retrieved_chunk_ids: list[str] = Field(
-        description="IDs (document_id:chunk_index) of the chunks put in the prompt, most similar first."
+        description="IDs (document_id:chunk_index) of the chunks put in the prompt, best match first."
     )
+    retrieval: RetrievalMode = Field(description="How the chunks were retrieved: dense or hybrid.")
     attempts: int = Field(description="Calls to Claude it took to get a valid answer (tokens and cost cover all of them).")
     validation_errors: list[str] = Field(
         description="Why each rejected attempt failed validation; empty when the first answer was valid."
@@ -267,7 +275,16 @@ class IngestResponse(BaseModel):
 class RetrievedChunk(BaseModel):
     document_id: str
     chunk_index: int
-    similarity: float = Field(description="Cosine similarity to the question: 1 is identical, 0 unrelated.")
+    similarity: float | None = Field(
+        description="Cosine similarity to the question: 1 is identical, 0 unrelated. "
+        "Null for a hybrid result that only keyword search found."
+    )
+    keyword_score: float | None = Field(
+        default=None, description="Hybrid only: the BM25 keyword score, null when no question word matched."
+    )
+    fused_score: float | None = Field(
+        default=None, description="Hybrid only: the reciprocal-rank-fusion score the chunks are ordered by."
+    )
     source: str
     metadata: vector_store.Metadata = Field(description="The rest of the chunk's metadata, besides source.")
     text: str
@@ -277,7 +294,8 @@ class RetrieveResponse(BaseModel):
     query: str
     backend: str = Field(description="The vector store searched: pinecone or chroma.")
     embedding_model: str
-    chunks: list[RetrievedChunk] = Field(description="The closest chunks, most similar first.")
+    retrieval: RetrievalMode = Field(description="How the chunks were retrieved: dense or hybrid.")
+    chunks: list[RetrievedChunk] = Field(description="The best-matching chunks, best first.")
     latency_ms: int
 
 
@@ -301,24 +319,43 @@ def grounding_prompt(question: str, context: str) -> str:
     )
 
 
+@cache
+def get_keyword_cache() -> hybrid.KeywordIndexCache:
+    """The BM25 index of every stored chunk, for hybrid retrieval. Loaded on first use."""
+    return hybrid.KeywordIndexCache(lambda: vector_store.get_store().all_chunks())
+
+
+def search_store(
+    question: str, k: int, filter: vector_store.SearchFilter | None, mode: RetrievalMode
+) -> tuple[vector_store.VectorStore, list[vector_store.SearchHit]]:
+    """The store, and the `k` best chunks for `question` by `mode`. Blocks: call from a worker thread."""
+    store = vector_store.get_store()
+    if mode == "hybrid":
+        return store, hybrid.hybrid_search(store, get_keyword_cache().get(), question, k, filter or None)
+    return store, store.search(question, k, filter or None)
+
+
 async def retrieve(
-    question: str, k: int = ASK_RETRIEVE_K, filter: vector_store.SearchFilter | None = None
+    question: str,
+    k: int = ASK_RETRIEVE_K,
+    filter: vector_store.SearchFilter | None = None,
+    mode: RetrievalMode = "dense",
 ) -> list[vector_store.SearchHit]:
-    """Embed the question and return the `k` closest chunks matching `filter`.
+    """Return the `k` best chunks for the question matching `filter`, by `mode`.
 
     Store errors become HTTP errors. Runs in a worker thread: the OpenAI and
     store clients block.
     """
     started = time.perf_counter()
     try:
-        store = await run_in_threadpool(vector_store.get_store)
-        hits = await run_in_threadpool(store.search, question, k, filter or None)
+        _, hits = await run_in_threadpool(search_store, question, k, filter, mode)
     except vector_store.VectorStoreError as e:
         logger.error("/ask retrieval failed: %s (cause: %s)", e, type(e.__cause__).__name__)
         raise HTTPException(e.status_code, str(e)) from e
-    # Counts, filter keys and timing only, never the question, filter values or chunk text.
+    # Mode, counts, filter keys and timing only, never the question, filter values or chunk text.
     logger.info(
-        "/ask retrieval k=%d filter_keys=%s hits=%d latency_ms=%d",
+        "/ask retrieval mode=%s k=%d filter_keys=%s hits=%d latency_ms=%d",
+        mode,
         k,
         sorted(filter or {}),
         len(hits),
@@ -413,7 +450,7 @@ def sse(event: dict) -> str:
 
 
 async def stream_answer(
-    stack: AsyncExitStack, stream, started: float, chunk_ids: list[str]
+    stack: AsyncExitStack, stream, started: float, chunk_ids: list[str], retrieval: RetrievalMode = "dense"
 ) -> AsyncIterator[str]:
     """Relay Claude's text as SSE events, ending with a `done` or `error` event."""
     async with stack:  # closes the Anthropic stream, also when the client disconnects
@@ -441,7 +478,7 @@ async def stream_answer(
         elif not sent_text:
             yield sse({"type": "error", "message": "Claude returned no text."})
         else:
-            yield sse({"type": "done", **stats, "retrieved_chunk_ids": chunk_ids})
+            yield sse({"type": "done", **stats, "retrieved_chunk_ids": chunk_ids, "retrieval": retrieval})
 
 
 @app.get("/")
@@ -500,7 +537,7 @@ async def ask(body: AskRequest):
     """
     require_credentials()
     started = time.perf_counter()
-    hits = await retrieve(body.question, filter=body.filter)
+    hits = await retrieve(body.question, filter=body.filter, mode=body.retrieval)
     context = format_chunks(hits)
     chunk_ids = [chunk_id(hit) for hit in hits]
     if body.stream:
@@ -512,7 +549,7 @@ async def stream_response(body: AskRequest, context: str, chunk_ids: list[str], 
     stack = AsyncExitStack()
     stream = await open_stream(stack, body.messages(context))
     return StreamingResponse(
-        stream_answer(stack, stream, started, chunk_ids),
+        stream_answer(stack, stream, started, chunk_ids, body.retrieval),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
@@ -580,6 +617,7 @@ async def json_response(body: AskRequest, context: str, chunk_ids: list[str], st
         "attempts": len(finals),
         "validation_errors": validation_errors,
         "retrieved_chunk_ids": chunk_ids,
+        "retrieval": body.retrieval,
     }
 
 
@@ -626,6 +664,9 @@ def ingest(body: IngestRequest | None = None):
         # The message is written to be safe to return; the cause may not be.
         logger.error("/ingest failed: %s (cause: %s)", e, type(e.__cause__).__name__)
         raise HTTPException(e.status_code, str(e)) from e
+    # Hybrid search's keyword index reloads on its next use. (Pinecone applies
+    # writes a few seconds late; the index's TTL picks up anything that missed.)
+    get_keyword_cache().invalidate()
     # Counts and timing only, never document text.
     logger.info(
         "/ingest chars=%d chunks_indexed=%d latency_ms=%d",
@@ -680,6 +721,9 @@ def debug_retrieve(
             description='Optional metadata filter as JSON, e.g. {"source": "doc3_security.txt"}.',
         ),
     ] = "",
+    mode: Annotated[
+        RetrievalMode, Query(description="dense: embeddings only. hybrid: embeddings fused with BM25 keyword search.")
+    ] = "dense",
 ):
     """Show which chunks retrieval finds for a question, without calling Claude.
 
@@ -687,6 +731,8 @@ def debug_retrieve(
     returns the `k` closest chunks from the vector store, most similar first,
     with their similarity, document_id, chunk_index, source and text. Use it
     to check retrieval before it feeds /ask. Costs one embeddings call.
+    With `mode=hybrid`, chunks are ranked by embedding and BM25 keyword search
+    fused together, and each carries its keyword_score and fused_score.
     """
     started = time.perf_counter()
     question = q.strip()
@@ -694,15 +740,19 @@ def debug_retrieve(
         raise HTTPException(400, "q is empty. Pass a question, such as /debug/retrieve?q=remote+AI+PM+roles.")
     search_filter = parse_filter(filter)
     try:
-        store = vector_store.get_store()
-        hits = store.search(question, k, search_filter or None)
+        store, hits = search_store(question, k, search_filter, mode)
     except vector_store.VectorStoreError as e:
         logger.error("/debug/retrieve failed: %s (cause: %s)", e, type(e.__cause__).__name__)
         raise HTTPException(e.status_code, str(e)) from e
     latency_ms = round((time.perf_counter() - started) * 1000)
     # Counts and timing only, never the question or chunk text.
     logger.info(
-        "/debug/retrieve k=%d filter_keys=%s hits=%d latency_ms=%d", k, sorted(search_filter), len(hits), latency_ms
+        "/debug/retrieve mode=%s k=%d filter_keys=%s hits=%d latency_ms=%d",
+        mode,
+        k,
+        sorted(search_filter),
+        len(hits),
+        latency_ms,
     )
     chunks = []
     for hit in hits:
@@ -712,7 +762,9 @@ def debug_retrieve(
             RetrievedChunk(
                 document_id=hit.document_id,
                 chunk_index=hit.chunk_index,
-                similarity=round(hit.similarity, 4),
+                similarity=None if hit.similarity is None else round(hit.similarity, 4),
+                keyword_score=None if hit.keyword_score is None else round(hit.keyword_score, 4),
+                fused_score=hit.fused_score,
                 source=source,
                 metadata=metadata,
                 text=hit.text,
@@ -722,6 +774,7 @@ def debug_retrieve(
         "query": question,
         "backend": store.backend,
         "embedding_model": vector_store.EMBEDDING_MODEL,
+        "retrieval": mode,
         "chunks": chunks,
         "latency_ms": latency_ms,
     }

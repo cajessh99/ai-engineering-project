@@ -112,6 +112,24 @@ class FakeDocuments:
         )
         return SimpleNamespace(matches=scored[:top_k])
 
+    def fetch(self, *, namespace, filter, include_fields=None, pagination_token=None):
+        """A filtered fetch, FETCH_PAGE_SIZE documents per page, like pinecone's paginated fetch."""
+        self.index._fail()
+        self.fetch_calls = getattr(self, "fetch_calls", 0) + 1
+        if namespace not in self.index.namespaces:
+            raise pinecone.NotFoundError("Namespace not found")
+        found = sorted((i, d) for i, d in self.index.namespaces[namespace].items() if matches(d, filter))
+        start = int(pagination_token or 0)
+        page = found[start : start + FETCH_PAGE_SIZE]
+        more = start + FETCH_PAGE_SIZE < len(found)
+        return SimpleNamespace(
+            documents={i: FakeDocument(d, 0.0) for i, d in page},
+            pagination=SimpleNamespace(next=str(start + FETCH_PAGE_SIZE)) if more else None,
+        )
+
+
+FETCH_PAGE_SIZE = 2
+
 
 class FakeIndex:
     """In-memory stand-in for a schema-based pinecone Index, for the calls the store makes."""
@@ -539,3 +557,25 @@ def test_several_filter_keys_must_all_match(store, index):
         "$and": [{"source": {"$eq": "it.txt"}}, {"team": {"$eq": "IT"}}]
     }
     assert store.search("secrets", filter={"source": "it.txt", "team": "Security"}) == []
+
+
+# all_chunks: the corpus for hybrid search's keyword index
+
+
+def test_all_chunks_reads_every_page_without_vectors(store, index):
+    store.add_document("p1", "AI product manager for an LLM evaluation platform", {"source": "acme.txt", "team": "ml"})
+    store.add_document("p2", "Warehouse forklift operator night shift", {"source": "globex.txt"})
+    store.add_document("p3", "Data analyst for compliance reporting", {"source": "initech.txt"})
+
+    chunks = store.all_chunks()
+
+    assert index.documents.fetch_calls == 2  # 3 chunks at 2 per page
+    assert sorted(c.document_id for c in chunks) == ["p1", "p2", "p3"]
+    p1 = next(c for c in chunks if c.document_id == "p1")
+    assert p1.text == "AI product manager for an LLM evaluation platform"
+    assert p1.metadata == {"source": "acme.txt", "team": "ml"}  # no vector, _id or _score
+    assert p1.distance is None and p1.similarity is None
+
+
+def test_all_chunks_of_an_empty_namespace_is_empty(store):
+    assert store.all_chunks() == []

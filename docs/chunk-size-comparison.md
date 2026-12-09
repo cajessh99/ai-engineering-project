@@ -64,10 +64,40 @@ last on every measure.
 - **17 questions is a small set.** One question is about 6 percentage points, so the gap
   between 800/100 and 300/50 comes down to one or two questions.
 
+## Hybrid search
+
+The same run, repeated with `--modes dense hybrid`. Hybrid fuses embedding search with BM25
+keyword search (see [ADR 0002](adr/0002-hybrid-search-in-app-bm25.md)). Raw results are in
+[`evals/results/2026-12-09-hybrid.json`](../evals/results/2026-12-09-hybrid.json).
+
+```bash
+python eval_retrieval.py --docs path/to/northwind-sample-docs \
+  --settings 800:100 300:50 1500:200 --modes dense hybrid -k 1 3 5 --out evals/results/2026-12-09-hybrid.json
+```
+
+| mode | chunk size/overlap | hit@1 | MRR@1 | hit@3 | MRR@3 | hit@5 | MRR@5 |
+|---|---|---|---|---|---|---|---|
+| dense | 800/100 | 82% | 0.824 | 94% | 0.882 | 94% | 0.882 |
+| **hybrid** | 800/100 | 82% | 0.824 | **100%** | **0.912** | **100%** | **0.912** |
+| dense | 300/50 | 88% | 0.882 | 100% | 0.941 | 100% | 0.941 |
+| **hybrid** | 300/50 | **94%** | **0.941** | 100% | **0.971** | 100% | **0.971** |
+| dense | 1500/200 | 76% | 0.765 | 88% | 0.824 | 88% | 0.824 |
+| **hybrid** | 1500/200 | **88%** | **0.882** | 88% | **0.882** | **100%** | **0.912** |
+
+- **Hybrid never did worse than dense,** at any chunk size or k.
+- **It fixed every dense miss at k = 5.** BM25 matched "injury" to "injuries" in
+  `doc4_product`, and "customer data" plus "personal devices" to the handbook's one-line
+  rule.
+- **The biggest gains are at larger chunks,** where a one-sentence answer is most diluted
+  in its chunk's embedding. Keyword scoring doesn't care what else is in the chunk.
+- **Checked on the live Pinecone index:** the injury question's dense top 5 had no
+  `doc4_product` chunk, and hybrid put `doc4_product:6`, the chunk with the answer, at
+  rank 2.
+
 ## Decision
 
-**Keep 800/100 live for now.** 300/50 retrieves better, but answer quality hasn't been
-measured on this stack, and the earlier course result suggests small chunks can cost
-completeness. The 800/100 miss is a single keyword-heavy question ("injuries"). That is the
-kind of question hybrid search (BM25 + embeddings) is meant to catch, so the next step is to
-rerun this comparison with hybrid retrieval and reranking before changing the chunk size.
+**Keep 800/100 and add hybrid search.** Hybrid at 800/100 reaches 100% hit@5, the same as
+dense at 300/50, while each chunk keeps about 3.5 times as much context for Claude to answer
+from. 300/50 with hybrid scores higher still (MRR@5 0.971), but small chunks still risk
+incomplete answers. That can only be settled by scoring answers as well as retrieval, which
+is the next eval to add.

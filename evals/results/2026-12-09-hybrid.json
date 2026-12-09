@@ -1,0 +1,1382 @@
+{
+  "run_at": "2026-12-09T15:05:29+00:00",
+  "embedding_model": "text-embedding-3-small",
+  "documents": [
+    "doc1_handbook.txt",
+    "doc2_expenses.txt",
+    "doc3_security.txt",
+    "doc4_product.txt",
+    "doc5_it_acceptable_use.txt",
+    "doc6_facilities.txt"
+  ],
+  "questions_file": "northwind_questions.json",
+  "ks": [
+    1,
+    3,
+    5
+  ],
+  "results": [
+    {
+      "mode": "dense",
+      "chunk_size": 800,
+      "chunk_overlap": 100,
+      "chunks": 65,
+      "avg_chunk_chars": 689,
+      "scores": {
+        "k=1": {
+          "hit_rate": 0.8235,
+          "mrr": 0.8235
+        },
+        "k=3": {
+          "hit_rate": 0.9412,
+          "mrr": 0.8824
+        },
+        "k=5": {
+          "hit_rate": 0.9412,
+          "mrr": 0.8824
+        }
+      },
+      "questions": [
+        {
+          "question": "What are the core collaboration hours for cross-office meetings?",
+          "expected_source": "doc1_handbook.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc1_handbook.txt",
+            "doc1_handbook.txt",
+            "doc1_handbook.txt",
+            "doc6_facilities.txt",
+            "doc6_facilities.txt"
+          ]
+        },
+        {
+          "question": "How much will the company contribute towards my home office setup?",
+          "expected_source": "doc1_handbook.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc1_handbook.txt",
+            "doc2_expenses.txt",
+            "doc2_expenses.txt",
+            "doc2_expenses.txt",
+            "doc1_handbook.txt"
+          ]
+        },
+        {
+          "question": "What do I get paid per mile for driving my own car to a customer site?",
+          "expected_source": "doc2_expenses.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc2_expenses.txt",
+            "doc2_expenses.txt",
+            "doc2_expenses.txt",
+            "doc1_handbook.txt",
+            "doc4_product.txt"
+          ]
+        },
+        {
+          "question": "What is the daily food allowance when I stay away overnight for work?",
+          "expected_source": "doc2_expenses.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc2_expenses.txt",
+            "doc2_expenses.txt",
+            "doc2_expenses.txt",
+            "doc2_expenses.txt",
+            "doc1_handbook.txt"
+          ]
+        },
+        {
+          "question": "What's the minimum password length?",
+          "expected_source": "doc3_security.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc3_security.txt",
+            "doc3_security.txt",
+            "doc3_security.txt",
+            "doc3_security.txt",
+            "doc3_security.txt"
+          ]
+        },
+        {
+          "question": "I left my work laptop on the train. How quickly do I have to report it?",
+          "expected_source": "doc3_security.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc3_security.txt",
+            "doc3_security.txt",
+            "doc3_security.txt",
+            "doc1_handbook.txt",
+            "doc2_expenses.txt"
+          ]
+        },
+        {
+          "question": "How heavy a load can the WB-9 carry?",
+          "expected_source": "doc4_product.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc4_product.txt",
+            "doc4_product.txt",
+            "doc4_product.txt",
+            "doc4_product.txt",
+            "doc4_product.txt"
+          ]
+        },
+        {
+          "question": "How long does the robot take to recharge?",
+          "expected_source": "doc4_product.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc4_product.txt",
+            "doc4_product.txt",
+            "doc3_security.txt",
+            "doc4_product.txt",
+            "doc4_product.txt"
+          ]
+        },
+        {
+          "question": "Can I set up my work email to forward automatically to my personal Gmail?",
+          "expected_source": "doc5_it_acceptable_use.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc5_it_acceptable_use.txt",
+            "doc5_it_acceptable_use.txt",
+            "doc1_handbook.txt",
+            "doc1_handbook.txt",
+            "doc1_handbook.txt"
+          ]
+        },
+        {
+          "question": "Where can I find a first aid kit in the office?",
+          "expected_source": "doc6_facilities.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc6_facilities.txt",
+            "doc6_facilities.txt",
+            "doc1_handbook.txt",
+            "doc1_handbook.txt",
+            "doc1_handbook.txt"
+          ]
+        },
+        {
+          "question": "What do I do if I accidentally push a secret to git?",
+          "expected_source": "doc5_it_acceptable_use.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc5_it_acceptable_use.txt",
+            "doc3_security.txt",
+            "doc3_security.txt",
+            "doc3_security.txt",
+            "doc3_security.txt"
+          ]
+        },
+        {
+          "question": "What is the company's policy on remote work?",
+          "expected_source": "doc1_handbook.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc1_handbook.txt",
+            "doc1_handbook.txt",
+            "doc1_handbook.txt",
+            "doc1_handbook.txt",
+            "doc3_security.txt"
+          ]
+        },
+        {
+          "question": "Can I store customer data on my personal devices?",
+          "expected_source": "doc1_handbook.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc1_handbook.txt",
+            "doc3_security.txt",
+            "doc3_security.txt",
+            "doc5_it_acceptable_use.txt",
+            "doc3_security.txt"
+          ]
+        },
+        {
+          "question": "How do I request ergonomic equipment for my workstation?",
+          "expected_source": "doc1_handbook.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc1_handbook.txt",
+            "doc6_facilities.txt",
+            "doc1_handbook.txt",
+            "doc6_facilities.txt",
+            "doc1_handbook.txt"
+          ]
+        },
+        {
+          "question": "What is the procedure for reporting a workplace injury?",
+          "expected_source": "doc4_product.txt",
+          "rank": null,
+          "retrieved_sources": [
+            "doc3_security.txt",
+            "doc1_handbook.txt",
+            "doc3_security.txt",
+            "doc1_handbook.txt",
+            "doc6_facilities.txt"
+          ]
+        },
+        {
+          "question": "Can I take my work laptop home for personal use?",
+          "expected_source": "doc3_security.txt",
+          "rank": 2,
+          "retrieved_sources": [
+            "doc1_handbook.txt",
+            "doc3_security.txt",
+            "doc1_handbook.txt",
+            "doc5_it_acceptable_use.txt",
+            "doc2_expenses.txt"
+          ]
+        },
+        {
+          "question": "What is the company's policy on social media use during work hours?",
+          "expected_source": "doc1_handbook.txt",
+          "rank": 2,
+          "retrieved_sources": [
+            "doc5_it_acceptable_use.txt",
+            "doc1_handbook.txt",
+            "doc1_handbook.txt",
+            "doc1_handbook.txt",
+            "doc1_handbook.txt"
+          ]
+        }
+      ]
+    },
+    {
+      "mode": "hybrid",
+      "chunk_size": 800,
+      "chunk_overlap": 100,
+      "chunks": 65,
+      "avg_chunk_chars": 689,
+      "scores": {
+        "k=1": {
+          "hit_rate": 0.8235,
+          "mrr": 0.8235
+        },
+        "k=3": {
+          "hit_rate": 1.0,
+          "mrr": 0.9118
+        },
+        "k=5": {
+          "hit_rate": 1.0,
+          "mrr": 0.9118
+        }
+      },
+      "questions": [
+        {
+          "question": "What are the core collaboration hours for cross-office meetings?",
+          "expected_source": "doc1_handbook.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc1_handbook.txt",
+            "doc1_handbook.txt",
+            "doc6_facilities.txt",
+            "doc1_handbook.txt",
+            "doc6_facilities.txt"
+          ]
+        },
+        {
+          "question": "How much will the company contribute towards my home office setup?",
+          "expected_source": "doc1_handbook.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc1_handbook.txt",
+            "doc2_expenses.txt",
+            "doc2_expenses.txt",
+            "doc1_handbook.txt",
+            "doc2_expenses.txt"
+          ]
+        },
+        {
+          "question": "What do I get paid per mile for driving my own car to a customer site?",
+          "expected_source": "doc2_expenses.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc2_expenses.txt",
+            "doc2_expenses.txt",
+            "doc2_expenses.txt",
+            "doc1_handbook.txt",
+            "doc4_product.txt"
+          ]
+        },
+        {
+          "question": "What is the daily food allowance when I stay away overnight for work?",
+          "expected_source": "doc2_expenses.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc2_expenses.txt",
+            "doc1_handbook.txt",
+            "doc2_expenses.txt",
+            "doc2_expenses.txt",
+            "doc2_expenses.txt"
+          ]
+        },
+        {
+          "question": "What's the minimum password length?",
+          "expected_source": "doc3_security.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc3_security.txt",
+            "doc3_security.txt",
+            "doc5_it_acceptable_use.txt",
+            "doc1_handbook.txt",
+            "doc3_security.txt"
+          ]
+        },
+        {
+          "question": "I left my work laptop on the train. How quickly do I have to report it?",
+          "expected_source": "doc3_security.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc3_security.txt",
+            "doc3_security.txt",
+            "doc2_expenses.txt",
+            "doc3_security.txt",
+            "doc3_security.txt"
+          ]
+        },
+        {
+          "question": "How heavy a load can the WB-9 carry?",
+          "expected_source": "doc4_product.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc4_product.txt",
+            "doc4_product.txt",
+            "doc4_product.txt",
+            "doc4_product.txt",
+            "doc4_product.txt"
+          ]
+        },
+        {
+          "question": "How long does the robot take to recharge?",
+          "expected_source": "doc4_product.txt",
+          "rank": 2,
+          "retrieved_sources": [
+            "doc3_security.txt",
+            "doc4_product.txt",
+            "doc4_product.txt",
+            "doc3_security.txt",
+            "doc4_product.txt"
+          ]
+        },
+        {
+          "question": "Can I set up my work email to forward automatically to my personal Gmail?",
+          "expected_source": "doc5_it_acceptable_use.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc5_it_acceptable_use.txt",
+            "doc5_it_acceptable_use.txt",
+            "doc1_handbook.txt",
+            "doc1_handbook.txt",
+            "doc1_handbook.txt"
+          ]
+        },
+        {
+          "question": "Where can I find a first aid kit in the office?",
+          "expected_source": "doc6_facilities.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc6_facilities.txt",
+            "doc1_handbook.txt",
+            "doc1_handbook.txt",
+            "doc6_facilities.txt",
+            "doc1_handbook.txt"
+          ]
+        },
+        {
+          "question": "What do I do if I accidentally push a secret to git?",
+          "expected_source": "doc5_it_acceptable_use.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc5_it_acceptable_use.txt",
+            "doc3_security.txt",
+            "doc3_security.txt",
+            "doc3_security.txt",
+            "doc4_product.txt"
+          ]
+        },
+        {
+          "question": "What is the company's policy on remote work?",
+          "expected_source": "doc1_handbook.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc1_handbook.txt",
+            "doc1_handbook.txt",
+            "doc1_handbook.txt",
+            "doc3_security.txt",
+            "doc1_handbook.txt"
+          ]
+        },
+        {
+          "question": "Can I store customer data on my personal devices?",
+          "expected_source": "doc1_handbook.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc1_handbook.txt",
+            "doc3_security.txt",
+            "doc5_it_acceptable_use.txt",
+            "doc3_security.txt",
+            "doc3_security.txt"
+          ]
+        },
+        {
+          "question": "How do I request ergonomic equipment for my workstation?",
+          "expected_source": "doc1_handbook.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc1_handbook.txt",
+            "doc6_facilities.txt",
+            "doc4_product.txt",
+            "doc1_handbook.txt",
+            "doc1_handbook.txt"
+          ]
+        },
+        {
+          "question": "What is the procedure for reporting a workplace injury?",
+          "expected_source": "doc4_product.txt",
+          "rank": 2,
+          "retrieved_sources": [
+            "doc3_security.txt",
+            "doc4_product.txt",
+            "doc1_handbook.txt",
+            "doc6_facilities.txt",
+            "doc1_handbook.txt"
+          ]
+        },
+        {
+          "question": "Can I take my work laptop home for personal use?",
+          "expected_source": "doc3_security.txt",
+          "rank": 2,
+          "retrieved_sources": [
+            "doc1_handbook.txt",
+            "doc3_security.txt",
+            "doc1_handbook.txt",
+            "doc3_security.txt",
+            "doc5_it_acceptable_use.txt"
+          ]
+        },
+        {
+          "question": "What is the company's policy on social media use during work hours?",
+          "expected_source": "doc1_handbook.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc1_handbook.txt",
+            "doc1_handbook.txt",
+            "doc1_handbook.txt",
+            "doc1_handbook.txt",
+            "doc5_it_acceptable_use.txt"
+          ]
+        }
+      ]
+    },
+    {
+      "mode": "dense",
+      "chunk_size": 300,
+      "chunk_overlap": 50,
+      "chunks": 224,
+      "avg_chunk_chars": 199,
+      "scores": {
+        "k=1": {
+          "hit_rate": 0.8824,
+          "mrr": 0.8824
+        },
+        "k=3": {
+          "hit_rate": 1.0,
+          "mrr": 0.9412
+        },
+        "k=5": {
+          "hit_rate": 1.0,
+          "mrr": 0.9412
+        }
+      },
+      "questions": [
+        {
+          "question": "What are the core collaboration hours for cross-office meetings?",
+          "expected_source": "doc1_handbook.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc1_handbook.txt",
+            "doc1_handbook.txt",
+            "doc1_handbook.txt",
+            "doc1_handbook.txt",
+            "doc1_handbook.txt"
+          ]
+        },
+        {
+          "question": "How much will the company contribute towards my home office setup?",
+          "expected_source": "doc1_handbook.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc1_handbook.txt",
+            "doc2_expenses.txt",
+            "doc1_handbook.txt",
+            "doc2_expenses.txt",
+            "doc2_expenses.txt"
+          ]
+        },
+        {
+          "question": "What do I get paid per mile for driving my own car to a customer site?",
+          "expected_source": "doc2_expenses.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc2_expenses.txt",
+            "doc2_expenses.txt",
+            "doc2_expenses.txt",
+            "doc1_handbook.txt",
+            "doc1_handbook.txt"
+          ]
+        },
+        {
+          "question": "What is the daily food allowance when I stay away overnight for work?",
+          "expected_source": "doc2_expenses.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc2_expenses.txt",
+            "doc2_expenses.txt",
+            "doc2_expenses.txt",
+            "doc2_expenses.txt",
+            "doc1_handbook.txt"
+          ]
+        },
+        {
+          "question": "What's the minimum password length?",
+          "expected_source": "doc3_security.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc3_security.txt",
+            "doc3_security.txt",
+            "doc3_security.txt",
+            "doc1_handbook.txt",
+            "doc1_handbook.txt"
+          ]
+        },
+        {
+          "question": "I left my work laptop on the train. How quickly do I have to report it?",
+          "expected_source": "doc3_security.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc3_security.txt",
+            "doc3_security.txt",
+            "doc3_security.txt",
+            "doc1_handbook.txt",
+            "doc1_handbook.txt"
+          ]
+        },
+        {
+          "question": "How heavy a load can the WB-9 carry?",
+          "expected_source": "doc4_product.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc4_product.txt",
+            "doc4_product.txt",
+            "doc4_product.txt",
+            "doc4_product.txt",
+            "doc4_product.txt"
+          ]
+        },
+        {
+          "question": "How long does the robot take to recharge?",
+          "expected_source": "doc4_product.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc4_product.txt",
+            "doc4_product.txt",
+            "doc4_product.txt",
+            "doc3_security.txt",
+            "doc4_product.txt"
+          ]
+        },
+        {
+          "question": "Can I set up my work email to forward automatically to my personal Gmail?",
+          "expected_source": "doc5_it_acceptable_use.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc5_it_acceptable_use.txt",
+            "doc5_it_acceptable_use.txt",
+            "doc1_handbook.txt",
+            "doc5_it_acceptable_use.txt",
+            "doc5_it_acceptable_use.txt"
+          ]
+        },
+        {
+          "question": "Where can I find a first aid kit in the office?",
+          "expected_source": "doc6_facilities.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc6_facilities.txt",
+            "doc6_facilities.txt",
+            "doc2_expenses.txt",
+            "doc1_handbook.txt",
+            "doc6_facilities.txt"
+          ]
+        },
+        {
+          "question": "What do I do if I accidentally push a secret to git?",
+          "expected_source": "doc5_it_acceptable_use.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc5_it_acceptable_use.txt",
+            "doc3_security.txt",
+            "doc5_it_acceptable_use.txt",
+            "doc6_facilities.txt",
+            "doc5_it_acceptable_use.txt"
+          ]
+        },
+        {
+          "question": "What is the company's policy on remote work?",
+          "expected_source": "doc1_handbook.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc1_handbook.txt",
+            "doc1_handbook.txt",
+            "doc1_handbook.txt",
+            "doc1_handbook.txt",
+            "doc2_expenses.txt"
+          ]
+        },
+        {
+          "question": "Can I store customer data on my personal devices?",
+          "expected_source": "doc1_handbook.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc1_handbook.txt",
+            "doc3_security.txt",
+            "doc1_handbook.txt",
+            "doc3_security.txt",
+            "doc5_it_acceptable_use.txt"
+          ]
+        },
+        {
+          "question": "How do I request ergonomic equipment for my workstation?",
+          "expected_source": "doc1_handbook.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc1_handbook.txt",
+            "doc2_expenses.txt",
+            "doc6_facilities.txt",
+            "doc1_handbook.txt",
+            "doc6_facilities.txt"
+          ]
+        },
+        {
+          "question": "What is the procedure for reporting a workplace injury?",
+          "expected_source": "doc4_product.txt",
+          "rank": 2,
+          "retrieved_sources": [
+            "doc3_security.txt",
+            "doc4_product.txt",
+            "doc1_handbook.txt",
+            "doc3_security.txt",
+            "doc1_handbook.txt"
+          ]
+        },
+        {
+          "question": "Can I take my work laptop home for personal use?",
+          "expected_source": "doc3_security.txt",
+          "rank": 2,
+          "retrieved_sources": [
+            "doc1_handbook.txt",
+            "doc3_security.txt",
+            "doc2_expenses.txt",
+            "doc5_it_acceptable_use.txt",
+            "doc6_facilities.txt"
+          ]
+        },
+        {
+          "question": "What is the company's policy on social media use during work hours?",
+          "expected_source": "doc1_handbook.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc1_handbook.txt",
+            "doc5_it_acceptable_use.txt",
+            "doc5_it_acceptable_use.txt",
+            "doc1_handbook.txt",
+            "doc5_it_acceptable_use.txt"
+          ]
+        }
+      ]
+    },
+    {
+      "mode": "hybrid",
+      "chunk_size": 300,
+      "chunk_overlap": 50,
+      "chunks": 224,
+      "avg_chunk_chars": 199,
+      "scores": {
+        "k=1": {
+          "hit_rate": 0.9412,
+          "mrr": 0.9412
+        },
+        "k=3": {
+          "hit_rate": 1.0,
+          "mrr": 0.9706
+        },
+        "k=5": {
+          "hit_rate": 1.0,
+          "mrr": 0.9706
+        }
+      },
+      "questions": [
+        {
+          "question": "What are the core collaboration hours for cross-office meetings?",
+          "expected_source": "doc1_handbook.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc1_handbook.txt",
+            "doc1_handbook.txt",
+            "doc1_handbook.txt",
+            "doc1_handbook.txt",
+            "doc1_handbook.txt"
+          ]
+        },
+        {
+          "question": "How much will the company contribute towards my home office setup?",
+          "expected_source": "doc1_handbook.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc1_handbook.txt",
+            "doc2_expenses.txt",
+            "doc2_expenses.txt",
+            "doc1_handbook.txt",
+            "doc2_expenses.txt"
+          ]
+        },
+        {
+          "question": "What do I get paid per mile for driving my own car to a customer site?",
+          "expected_source": "doc2_expenses.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc2_expenses.txt",
+            "doc1_handbook.txt",
+            "doc1_handbook.txt",
+            "doc2_expenses.txt",
+            "doc4_product.txt"
+          ]
+        },
+        {
+          "question": "What is the daily food allowance when I stay away overnight for work?",
+          "expected_source": "doc2_expenses.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc2_expenses.txt",
+            "doc2_expenses.txt",
+            "doc1_handbook.txt",
+            "doc1_handbook.txt",
+            "doc2_expenses.txt"
+          ]
+        },
+        {
+          "question": "What's the minimum password length?",
+          "expected_source": "doc3_security.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc3_security.txt",
+            "doc3_security.txt",
+            "doc3_security.txt",
+            "doc1_handbook.txt",
+            "doc5_it_acceptable_use.txt"
+          ]
+        },
+        {
+          "question": "I left my work laptop on the train. How quickly do I have to report it?",
+          "expected_source": "doc3_security.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc3_security.txt",
+            "doc3_security.txt",
+            "doc3_security.txt",
+            "doc2_expenses.txt",
+            "doc1_handbook.txt"
+          ]
+        },
+        {
+          "question": "How heavy a load can the WB-9 carry?",
+          "expected_source": "doc4_product.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc4_product.txt",
+            "doc4_product.txt",
+            "doc4_product.txt",
+            "doc4_product.txt",
+            "doc4_product.txt"
+          ]
+        },
+        {
+          "question": "How long does the robot take to recharge?",
+          "expected_source": "doc4_product.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc4_product.txt",
+            "doc3_security.txt",
+            "doc4_product.txt",
+            "doc3_security.txt",
+            "doc3_security.txt"
+          ]
+        },
+        {
+          "question": "Can I set up my work email to forward automatically to my personal Gmail?",
+          "expected_source": "doc5_it_acceptable_use.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc5_it_acceptable_use.txt",
+            "doc5_it_acceptable_use.txt",
+            "doc1_handbook.txt",
+            "doc5_it_acceptable_use.txt",
+            "doc1_handbook.txt"
+          ]
+        },
+        {
+          "question": "Where can I find a first aid kit in the office?",
+          "expected_source": "doc6_facilities.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc6_facilities.txt",
+            "doc6_facilities.txt",
+            "doc2_expenses.txt",
+            "doc1_handbook.txt",
+            "doc6_facilities.txt"
+          ]
+        },
+        {
+          "question": "What do I do if I accidentally push a secret to git?",
+          "expected_source": "doc5_it_acceptable_use.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc5_it_acceptable_use.txt",
+            "doc3_security.txt",
+            "doc4_product.txt",
+            "doc3_security.txt",
+            "doc3_security.txt"
+          ]
+        },
+        {
+          "question": "What is the company's policy on remote work?",
+          "expected_source": "doc1_handbook.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc1_handbook.txt",
+            "doc1_handbook.txt",
+            "doc1_handbook.txt",
+            "doc3_security.txt",
+            "doc3_security.txt"
+          ]
+        },
+        {
+          "question": "Can I store customer data on my personal devices?",
+          "expected_source": "doc1_handbook.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc1_handbook.txt",
+            "doc3_security.txt",
+            "doc1_handbook.txt",
+            "doc2_expenses.txt",
+            "doc5_it_acceptable_use.txt"
+          ]
+        },
+        {
+          "question": "How do I request ergonomic equipment for my workstation?",
+          "expected_source": "doc1_handbook.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc1_handbook.txt",
+            "doc2_expenses.txt",
+            "doc1_handbook.txt",
+            "doc6_facilities.txt",
+            "doc1_handbook.txt"
+          ]
+        },
+        {
+          "question": "What is the procedure for reporting a workplace injury?",
+          "expected_source": "doc4_product.txt",
+          "rank": 2,
+          "retrieved_sources": [
+            "doc3_security.txt",
+            "doc4_product.txt",
+            "doc1_handbook.txt",
+            "doc6_facilities.txt",
+            "doc2_expenses.txt"
+          ]
+        },
+        {
+          "question": "Can I take my work laptop home for personal use?",
+          "expected_source": "doc3_security.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc3_security.txt",
+            "doc1_handbook.txt",
+            "doc3_security.txt",
+            "doc5_it_acceptable_use.txt",
+            "doc3_security.txt"
+          ]
+        },
+        {
+          "question": "What is the company's policy on social media use during work hours?",
+          "expected_source": "doc1_handbook.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc1_handbook.txt",
+            "doc1_handbook.txt",
+            "doc5_it_acceptable_use.txt",
+            "doc1_handbook.txt",
+            "doc1_handbook.txt"
+          ]
+        }
+      ]
+    },
+    {
+      "mode": "dense",
+      "chunk_size": 1500,
+      "chunk_overlap": 200,
+      "chunks": 37,
+      "avg_chunk_chars": 1292,
+      "scores": {
+        "k=1": {
+          "hit_rate": 0.7647,
+          "mrr": 0.7647
+        },
+        "k=3": {
+          "hit_rate": 0.8824,
+          "mrr": 0.8235
+        },
+        "k=5": {
+          "hit_rate": 0.8824,
+          "mrr": 0.8235
+        }
+      },
+      "questions": [
+        {
+          "question": "What are the core collaboration hours for cross-office meetings?",
+          "expected_source": "doc1_handbook.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc1_handbook.txt",
+            "doc1_handbook.txt",
+            "doc6_facilities.txt",
+            "doc1_handbook.txt",
+            "doc5_it_acceptable_use.txt"
+          ]
+        },
+        {
+          "question": "How much will the company contribute towards my home office setup?",
+          "expected_source": "doc1_handbook.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc1_handbook.txt",
+            "doc2_expenses.txt",
+            "doc2_expenses.txt",
+            "doc2_expenses.txt",
+            "doc1_handbook.txt"
+          ]
+        },
+        {
+          "question": "What do I get paid per mile for driving my own car to a customer site?",
+          "expected_source": "doc2_expenses.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc2_expenses.txt",
+            "doc2_expenses.txt",
+            "doc1_handbook.txt",
+            "doc2_expenses.txt",
+            "doc1_handbook.txt"
+          ]
+        },
+        {
+          "question": "What is the daily food allowance when I stay away overnight for work?",
+          "expected_source": "doc2_expenses.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc2_expenses.txt",
+            "doc2_expenses.txt",
+            "doc2_expenses.txt",
+            "doc1_handbook.txt",
+            "doc1_handbook.txt"
+          ]
+        },
+        {
+          "question": "What's the minimum password length?",
+          "expected_source": "doc3_security.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc3_security.txt",
+            "doc3_security.txt",
+            "doc3_security.txt",
+            "doc3_security.txt",
+            "doc1_handbook.txt"
+          ]
+        },
+        {
+          "question": "I left my work laptop on the train. How quickly do I have to report it?",
+          "expected_source": "doc3_security.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc3_security.txt",
+            "doc3_security.txt",
+            "doc2_expenses.txt",
+            "doc2_expenses.txt",
+            "doc6_facilities.txt"
+          ]
+        },
+        {
+          "question": "How heavy a load can the WB-9 carry?",
+          "expected_source": "doc4_product.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc4_product.txt",
+            "doc4_product.txt",
+            "doc4_product.txt",
+            "doc4_product.txt",
+            "doc4_product.txt"
+          ]
+        },
+        {
+          "question": "How long does the robot take to recharge?",
+          "expected_source": "doc4_product.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc4_product.txt",
+            "doc4_product.txt",
+            "doc4_product.txt",
+            "doc4_product.txt",
+            "doc1_handbook.txt"
+          ]
+        },
+        {
+          "question": "Can I set up my work email to forward automatically to my personal Gmail?",
+          "expected_source": "doc5_it_acceptable_use.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc5_it_acceptable_use.txt",
+            "doc5_it_acceptable_use.txt",
+            "doc1_handbook.txt",
+            "doc1_handbook.txt",
+            "doc1_handbook.txt"
+          ]
+        },
+        {
+          "question": "Where can I find a first aid kit in the office?",
+          "expected_source": "doc6_facilities.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc6_facilities.txt",
+            "doc6_facilities.txt",
+            "doc1_handbook.txt",
+            "doc5_it_acceptable_use.txt",
+            "doc1_handbook.txt"
+          ]
+        },
+        {
+          "question": "What do I do if I accidentally push a secret to git?",
+          "expected_source": "doc5_it_acceptable_use.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc5_it_acceptable_use.txt",
+            "doc3_security.txt",
+            "doc3_security.txt",
+            "doc3_security.txt",
+            "doc3_security.txt"
+          ]
+        },
+        {
+          "question": "What is the company's policy on remote work?",
+          "expected_source": "doc1_handbook.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc1_handbook.txt",
+            "doc1_handbook.txt",
+            "doc1_handbook.txt",
+            "doc5_it_acceptable_use.txt",
+            "doc1_handbook.txt"
+          ]
+        },
+        {
+          "question": "Can I store customer data on my personal devices?",
+          "expected_source": "doc1_handbook.txt",
+          "rank": null,
+          "retrieved_sources": [
+            "doc3_security.txt",
+            "doc3_security.txt",
+            "doc3_security.txt",
+            "doc5_it_acceptable_use.txt",
+            "doc3_security.txt"
+          ]
+        },
+        {
+          "question": "How do I request ergonomic equipment for my workstation?",
+          "expected_source": "doc1_handbook.txt",
+          "rank": 2,
+          "retrieved_sources": [
+            "doc6_facilities.txt",
+            "doc1_handbook.txt",
+            "doc6_facilities.txt",
+            "doc1_handbook.txt",
+            "doc2_expenses.txt"
+          ]
+        },
+        {
+          "question": "What is the procedure for reporting a workplace injury?",
+          "expected_source": "doc4_product.txt",
+          "rank": null,
+          "retrieved_sources": [
+            "doc1_handbook.txt",
+            "doc1_handbook.txt",
+            "doc3_security.txt",
+            "doc1_handbook.txt",
+            "doc6_facilities.txt"
+          ]
+        },
+        {
+          "question": "Can I take my work laptop home for personal use?",
+          "expected_source": "doc3_security.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc3_security.txt",
+            "doc5_it_acceptable_use.txt",
+            "doc1_handbook.txt",
+            "doc3_security.txt",
+            "doc2_expenses.txt"
+          ]
+        },
+        {
+          "question": "What is the company's policy on social media use during work hours?",
+          "expected_source": "doc1_handbook.txt",
+          "rank": 2,
+          "retrieved_sources": [
+            "doc5_it_acceptable_use.txt",
+            "doc1_handbook.txt",
+            "doc1_handbook.txt",
+            "doc1_handbook.txt",
+            "doc1_handbook.txt"
+          ]
+        }
+      ]
+    },
+    {
+      "mode": "hybrid",
+      "chunk_size": 1500,
+      "chunk_overlap": 200,
+      "chunks": 37,
+      "avg_chunk_chars": 1292,
+      "scores": {
+        "k=1": {
+          "hit_rate": 0.8824,
+          "mrr": 0.8824
+        },
+        "k=3": {
+          "hit_rate": 0.8824,
+          "mrr": 0.8824
+        },
+        "k=5": {
+          "hit_rate": 1.0,
+          "mrr": 0.9118
+        }
+      },
+      "questions": [
+        {
+          "question": "What are the core collaboration hours for cross-office meetings?",
+          "expected_source": "doc1_handbook.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc1_handbook.txt",
+            "doc6_facilities.txt",
+            "doc1_handbook.txt",
+            "doc6_facilities.txt",
+            "doc3_security.txt"
+          ]
+        },
+        {
+          "question": "How much will the company contribute towards my home office setup?",
+          "expected_source": "doc1_handbook.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc1_handbook.txt",
+            "doc2_expenses.txt",
+            "doc2_expenses.txt",
+            "doc6_facilities.txt",
+            "doc1_handbook.txt"
+          ]
+        },
+        {
+          "question": "What do I get paid per mile for driving my own car to a customer site?",
+          "expected_source": "doc2_expenses.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc2_expenses.txt",
+            "doc1_handbook.txt",
+            "doc2_expenses.txt",
+            "doc1_handbook.txt",
+            "doc2_expenses.txt"
+          ]
+        },
+        {
+          "question": "What is the daily food allowance when I stay away overnight for work?",
+          "expected_source": "doc2_expenses.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc2_expenses.txt",
+            "doc2_expenses.txt",
+            "doc1_handbook.txt",
+            "doc2_expenses.txt",
+            "doc3_security.txt"
+          ]
+        },
+        {
+          "question": "What's the minimum password length?",
+          "expected_source": "doc3_security.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc3_security.txt",
+            "doc3_security.txt",
+            "doc1_handbook.txt",
+            "doc5_it_acceptable_use.txt",
+            "doc4_product.txt"
+          ]
+        },
+        {
+          "question": "I left my work laptop on the train. How quickly do I have to report it?",
+          "expected_source": "doc3_security.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc3_security.txt",
+            "doc3_security.txt",
+            "doc3_security.txt",
+            "doc2_expenses.txt",
+            "doc6_facilities.txt"
+          ]
+        },
+        {
+          "question": "How heavy a load can the WB-9 carry?",
+          "expected_source": "doc4_product.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc4_product.txt",
+            "doc4_product.txt",
+            "doc4_product.txt",
+            "doc4_product.txt",
+            "doc4_product.txt"
+          ]
+        },
+        {
+          "question": "How long does the robot take to recharge?",
+          "expected_source": "doc4_product.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc4_product.txt",
+            "doc4_product.txt",
+            "doc4_product.txt",
+            "doc6_facilities.txt",
+            "doc4_product.txt"
+          ]
+        },
+        {
+          "question": "Can I set up my work email to forward automatically to my personal Gmail?",
+          "expected_source": "doc5_it_acceptable_use.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc5_it_acceptable_use.txt",
+            "doc5_it_acceptable_use.txt",
+            "doc1_handbook.txt",
+            "doc2_expenses.txt",
+            "doc1_handbook.txt"
+          ]
+        },
+        {
+          "question": "Where can I find a first aid kit in the office?",
+          "expected_source": "doc6_facilities.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc6_facilities.txt",
+            "doc6_facilities.txt",
+            "doc1_handbook.txt",
+            "doc1_handbook.txt",
+            "doc2_expenses.txt"
+          ]
+        },
+        {
+          "question": "What do I do if I accidentally push a secret to git?",
+          "expected_source": "doc5_it_acceptable_use.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc5_it_acceptable_use.txt",
+            "doc3_security.txt",
+            "doc3_security.txt",
+            "doc3_security.txt",
+            "doc4_product.txt"
+          ]
+        },
+        {
+          "question": "What is the company's policy on remote work?",
+          "expected_source": "doc1_handbook.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc1_handbook.txt",
+            "doc1_handbook.txt",
+            "doc1_handbook.txt",
+            "doc3_security.txt",
+            "doc5_it_acceptable_use.txt"
+          ]
+        },
+        {
+          "question": "Can I store customer data on my personal devices?",
+          "expected_source": "doc1_handbook.txt",
+          "rank": 4,
+          "retrieved_sources": [
+            "doc3_security.txt",
+            "doc5_it_acceptable_use.txt",
+            "doc3_security.txt",
+            "doc1_handbook.txt",
+            "doc3_security.txt"
+          ]
+        },
+        {
+          "question": "How do I request ergonomic equipment for my workstation?",
+          "expected_source": "doc1_handbook.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc1_handbook.txt",
+            "doc6_facilities.txt",
+            "doc1_handbook.txt",
+            "doc2_expenses.txt",
+            "doc1_handbook.txt"
+          ]
+        },
+        {
+          "question": "What is the procedure for reporting a workplace injury?",
+          "expected_source": "doc4_product.txt",
+          "rank": 4,
+          "retrieved_sources": [
+            "doc1_handbook.txt",
+            "doc3_security.txt",
+            "doc6_facilities.txt",
+            "doc4_product.txt",
+            "doc6_facilities.txt"
+          ]
+        },
+        {
+          "question": "Can I take my work laptop home for personal use?",
+          "expected_source": "doc3_security.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc3_security.txt",
+            "doc2_expenses.txt",
+            "doc1_handbook.txt",
+            "doc3_security.txt",
+            "doc3_security.txt"
+          ]
+        },
+        {
+          "question": "What is the company's policy on social media use during work hours?",
+          "expected_source": "doc1_handbook.txt",
+          "rank": 1,
+          "retrieved_sources": [
+            "doc1_handbook.txt",
+            "doc1_handbook.txt",
+            "doc1_handbook.txt",
+            "doc1_handbook.txt",
+            "doc5_it_acceptable_use.txt"
+          ]
+        }
+      ]
+    }
+  ]
+}

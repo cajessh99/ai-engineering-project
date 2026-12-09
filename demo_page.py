@@ -69,6 +69,8 @@ st.caption(
     "Retrieval and generation run in the API (`POST /ask`); this page just shows the result."
 )
 
+RETRIEVAL_LABELS = {"dense": "Dense (embeddings)", "hybrid": "Hybrid (embeddings + keywords)"}
+
 ask_tab, ingest_tab = st.tabs(["Ask", "Ingest a document"])
 
 with ask_tab:
@@ -79,6 +81,15 @@ with ask_tab:
             placeholder="e.g. doc5_it_acceptable_use.txt",
             help="Sends a metadata filter, so retrieval considers only chunks with this source. Leave empty to search everything.",
             key="only_source",
+        )
+        retrieval = st.radio(
+            "Retrieval",
+            ["dense", "hybrid"],
+            format_func=RETRIEVAL_LABELS.get,
+            horizontal=True,
+            help="Hybrid adds BM25 keyword search to embedding search and merges the two rankings, "
+            "which helps when the question shares exact words with the answer.",
+            key="retrieval",
         )
         force_bad = st.checkbox(
             "Guardrail demo (force_bad)",
@@ -92,7 +103,7 @@ with ask_tab:
             st.warning("Type a question first.")
             st.stop()
 
-        payload = {"question": question, "force_bad": force_bad}
+        payload = {"question": question, "force_bad": force_bad, "retrieval": retrieval}
         if only_source.strip():
             payload["filter"] = {"source": only_source.strip()}
         with st.spinner("Retrieving chunks and asking Claude…"):
@@ -123,7 +134,11 @@ with ask_tab:
         st.caption(f"Confidence: **{answer['confidence']}**")
 
         with st.expander(f"Retrieved chunks ({len(retrieved)})", expanded=True):
-            st.caption("The chunks retrieval put in the prompt, most similar first. ✅ marks the ones the answer cites.")
+            st.caption(
+                f"The chunks retrieval put in the prompt, best match first, by "
+                f"{RETRIEVAL_LABELS.get(body.get('retrieval', 'dense'), 'dense')} retrieval. "
+                "✅ marks the ones the answer cites."
+            )
             if "filter" in payload:
                 st.caption(f"Filtered to source `{payload['filter']['source']}`.")
             for chunk_id in retrieved:
