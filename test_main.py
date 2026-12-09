@@ -820,16 +820,49 @@ def test_ask_without_rerank_never_calls_the_reranker(fake_claude, fake_store, fa
     assert body["rerank"] is False
 
 
-def test_ask_with_rerank_but_no_key_fails_before_retrieval_or_claude(fake_claude, fake_store, monkeypatch):
+def test_ask_with_rerank_but_no_key_falls_back_to_retrieval_order(fake_claude, fake_store, monkeypatch):
     main.reranking.get_reranker.cache_clear()
     monkeypatch.delenv("PINECONE_API_KEY", raising=False)
+    fake_claude.final_text = json.dumps(STRUCTURED)
+
+    body = client.post("/ask", json={"question": "Which roles are remote?", "rerank": True}).json()
+
+    assert body["rerank"] is False
+    assert "PINECONE_API_KEY" in body["rerank_error"]
+    assert body["retrieved_chunk_ids"] == ["acme-ai-pm:0", "globex-pm:2"]  # retrieval order
+    assert len(fake_claude.calls) == 1  # the question is still answered
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_ask_falls_back_when_the_rerank_call_fails(fake_claude, fake_store, monkeypatch, stream):
+    def failing(query, texts):
+        raise vector_store.VectorStoreError("The Pinecone rerank request failed (TooManyRequestsError).")
+
+    monkeypatch.setattr(main.reranking, "get_reranker", lambda: failing)
+    fake_claude.final_text = json.dumps(STRUCTURED)
+
+    r = client.post("/ask", json={"question": "Which roles are remote?", "rerank": True, "stream": stream})
+
+    assert r.status_code == 200
+    final = r.json() if not stream else events(r)[-1]
+    assert final["rerank"] is False
+    assert final["rerank_error"] == "The Pinecone rerank request failed (TooManyRequestsError)."
+    assert final["retrieved_chunk_ids"] == ["acme-ai-pm:0", "globex-pm:2"]
+
+
+def test_a_retrieval_failure_with_rerank_still_fails(fake_claude, fake_store, fake_reranker):
+    fake_store.error = vector_store.VectorStoreError("Rate limited by the OpenAI API. Try again shortly.")
 
     r = client.post("/ask", json={"question": "Which roles are remote?", "rerank": True})
 
-    assert r.status_code == 500
-    assert "PINECONE_API_KEY" in r.json()["detail"]
-    assert fake_store.searches == []
+    assert r.status_code == 502
     assert fake_claude.calls == []
+
+
+def test_ask_without_rerank_reports_no_rerank_error(fake_claude, fake_store):
+    fake_claude.final_text = json.dumps(STRUCTURED)
+    body = client.post("/ask", json={"question": "Which roles are remote?"}).json()
+    assert body["rerank"] is False and body["rerank_error"] is None
 
 
 # Citation check

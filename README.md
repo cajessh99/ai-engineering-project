@@ -384,8 +384,14 @@ Embedding search compares two vectors made separately. A reranker (a cross-encod
 the question and the chunk together, so it judges relevance more precisely, but it costs a
 model call per question, so it only sees the shortlist. It is called through the Pinecone
 SDK the app already uses, so it needs `PINECONE_API_KEY` even with Chroma. Only the question
-and chunk texts are sent. A missing key fails the request before any embedding or Claude
-call.
+and chunk texts are sent.
+
+**If reranking fails** (no key, rate limit, used-up quota, Pinecone down), the request
+doesn't: it uses the first `k` candidates in retrieval order, the same chunks as with
+rerank off, and reports `"rerank": false` with the reason in `rerank_error` (also in the
+stream's `done` event and on `/debug/retrieve`). The server logs the fallback. A
+retrieval failure still fails the request. The Streamlit page shows a warning when
+reranking fell back.
 
 Measured on the Northwind docs at 800/100 ([full results](docs/chunk-size-comparison.md#reranking)):
 

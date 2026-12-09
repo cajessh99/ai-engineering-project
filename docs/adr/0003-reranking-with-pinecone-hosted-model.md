@@ -27,9 +27,14 @@ The constraints are the same as in ADR 0001:
    hybrid), rerank them all, and keep the top `k`. That's the same candidate count hybrid
    fusion uses.
 3. **Opt-in:** `"rerank": true` on `/ask` and `rerank=true` on `/debug/retrieve`. It
-   combines with either retrieval mode. A missing `PINECONE_API_KEY` fails the request
-   before any embedding or Claude call.
-4. **Only the question and chunk texts go to the reranker,** and logs record only that
+   combines with either retrieval mode.
+4. **A rerank failure falls back, it doesn't fail the request** (added 2026-12-09). If the
+   key is missing or the rerank call fails (rate limit, quota, outage), the first `k`
+   candidates are used in retrieval order, exactly what the request returns without rerank.
+   The response says `"rerank": false` and gives the reason in `rerank_error`. Reranking
+   improves ranking but isn't needed for a correct answer, so losing it shouldn't cost the
+   user the answer.
+5. **Only the question and chunk texts go to the reranker,** and logs record only that
    reranking ran. Profile data never reaches retrieval (CLAUDE.md), so it never reaches the
    reranker.
 

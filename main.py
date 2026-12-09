@@ -5,6 +5,7 @@ import re
 import time
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack
+from dataclasses import dataclass
 from functools import cache
 from typing import Annotated, Literal
 
@@ -250,6 +251,9 @@ class AskResponse(AnswerStats):
     )
     retrieval: RetrievalMode = Field(description="How the chunks were retrieved: dense or hybrid.")
     rerank: bool = Field(description="Whether the retrieved chunks were reordered by the rerank model.")
+    rerank_error: str | None = Field(
+        description="Why reranking was asked for but not applied, so the chunks are in retrieval order; else null."
+    )
     attempts: int = Field(description="Calls to Claude it took to get a valid answer (tokens and cost cover all of them).")
     validation_errors: list[str] = Field(
         description="Why each rejected attempt failed validation; empty when the first answer was valid."
@@ -311,6 +315,9 @@ class RetrieveResponse(BaseModel):
     retrieval: RetrievalMode = Field(description="How the chunks were retrieved: dense or hybrid.")
     rerank: bool = Field(description="Whether the chunks were reordered by the rerank model.")
     rerank_model: str | None = Field(description="The rerank model used, or null without rerank.")
+    rerank_error: str | None = Field(
+        description="Why reranking was asked for but not applied, so the chunks are in retrieval order; else null."
+    )
     chunks: list[RetrievedChunk] = Field(description="The best-matching chunks, best first.")
     latency_ms: int
 
@@ -341,25 +348,46 @@ def get_keyword_cache() -> hybrid.KeywordIndexCache:
     return hybrid.KeywordIndexCache(lambda: vector_store.get_store().all_chunks())
 
 
+@dataclass
+class Retrieved:
+    store: vector_store.VectorStore
+    hits: list[vector_store.SearchHit]
+    rerank_requested: bool = False
+    # Why reranking was asked for but not applied (a safe message), or None.
+    rerank_error: str | None = None
+
+    @property
+    def reranked(self) -> bool:
+        return self.rerank_requested and self.rerank_error is None
+
+
 def search_store(
     question: str, k: int, filter: vector_store.SearchFilter | None, mode: RetrievalMode, rerank_hits: bool = False
-) -> tuple[vector_store.VectorStore, list[vector_store.SearchHit]]:
-    """The store, and the `k` best chunks for `question` by `mode`. Blocks: call from a worker thread.
+) -> Retrieved:
+    """The `k` best chunks for `question` by `mode`. Blocks: call from a worker thread.
 
     With `rerank_hits`, `hybrid.candidates(k)` chunks are retrieved and the
-    rerank model picks the best `k` of them.
+    rerank model picks the best `k` of them. If reranking fails for any reason
+    (no key, rate limit, quota, Pinecone down), the first `k` candidates are
+    used in retrieval order, which is what the same request without rerank
+    returns, and `rerank_error` says why. Retrieval errors still fail the request.
     """
     store = vector_store.get_store()
-    # Fail on a missing reranker key before spending an embeddings call.
-    scorer = reranking.get_reranker() if rerank_hits else None
     n = hybrid.candidates(k) if rerank_hits else k
     if mode == "hybrid":
         hits = hybrid.hybrid_search(store, get_keyword_cache().get(), question, n, filter or None)
     else:
         hits = store.search(question, n, filter or None)
-    if scorer is not None:
-        hits = reranking.rerank(hits, question, k, scorer)
-    return store, hits
+    if not rerank_hits:
+        return Retrieved(store, hits)
+    try:
+        return Retrieved(store, reranking.rerank(hits, question, k, reranking.get_reranker()), rerank_requested=True)
+    except vector_store.VectorStoreError as e:
+        # The error type and message only: the message is written to be safe to return.
+        logger.warning("rerank failed, using retrieval order: %s (cause: %s)", e, type(e.__cause__).__name__)
+        for hit in hits:
+            hit.rerank_score = None
+        return Retrieved(store, hits[:k], rerank_error=str(e), rerank_requested=True)
 
 
 async def retrieve(
@@ -368,7 +396,7 @@ async def retrieve(
     filter: vector_store.SearchFilter | None = None,
     mode: RetrievalMode = "dense",
     rerank_hits: bool = False,
-) -> list[vector_store.SearchHit]:
+) -> Retrieved:
     """Return the `k` best chunks for the question matching `filter`, by `mode`.
 
     Store errors become HTTP errors. Runs in a worker thread: the OpenAI and
@@ -376,21 +404,22 @@ async def retrieve(
     """
     started = time.perf_counter()
     try:
-        _, hits = await run_in_threadpool(search_store, question, k, filter, mode, rerank_hits)
+        retrieved = await run_in_threadpool(search_store, question, k, filter, mode, rerank_hits)
     except vector_store.VectorStoreError as e:
         logger.error("/ask retrieval failed: %s (cause: %s)", e, type(e.__cause__).__name__)
         raise HTTPException(e.status_code, str(e)) from e
     # Mode, counts, filter keys and timing only, never the question, filter values or chunk text.
     logger.info(
-        "/ask retrieval mode=%s rerank=%s k=%d filter_keys=%s hits=%d latency_ms=%d",
+        "/ask retrieval mode=%s rerank=%s rerank_fallback=%s k=%d filter_keys=%s hits=%d latency_ms=%d",
         mode,
         rerank_hits,
+        retrieved.rerank_error is not None,
         k,
         sorted(filter or {}),
-        len(hits),
+        len(retrieved.hits),
         round((time.perf_counter() - started) * 1000),
     )
-    return hits
+    return retrieved
 
 
 @cache
@@ -485,6 +514,7 @@ async def stream_answer(
     chunk_ids: list[str],
     retrieval: RetrievalMode = "dense",
     reranked: bool = False,
+    rerank_error: str | None = None,
 ) -> AsyncIterator[str]:
     """Relay Claude's text as SSE events, ending with a `done` or `error` event."""
     async with stack:  # closes the Anthropic stream, also when the client disconnects
@@ -513,7 +543,14 @@ async def stream_answer(
             yield sse({"type": "error", "message": "Claude returned no text."})
         else:
             yield sse(
-                {"type": "done", **stats, "retrieved_chunk_ids": chunk_ids, "retrieval": retrieval, "rerank": reranked}
+                {
+                    "type": "done",
+                    **stats,
+                    "retrieved_chunk_ids": chunk_ids,
+                    "retrieval": retrieval,
+                    "rerank": reranked,
+                    "rerank_error": rerank_error,
+                }
             )
 
 
@@ -573,19 +610,22 @@ async def ask(body: AskRequest):
     """
     require_credentials()
     started = time.perf_counter()
-    hits = await retrieve(body.question, filter=body.filter, mode=body.retrieval, rerank_hits=body.rerank)
+    retrieved = await retrieve(body.question, filter=body.filter, mode=body.retrieval, rerank_hits=body.rerank)
+    hits = retrieved.hits
     context = format_chunks(hits)
     chunk_ids = [chunk_id(hit) for hit in hits]
     if body.stream:
-        return await stream_response(body, context, chunk_ids, started)
-    return await json_response(body, context, chunk_ids, started)
+        return await stream_response(body, context, chunk_ids, started, retrieved)
+    return await json_response(body, context, chunk_ids, started, retrieved)
 
 
-async def stream_response(body: AskRequest, context: str, chunk_ids: list[str], started: float) -> StreamingResponse:
+async def stream_response(
+    body: AskRequest, context: str, chunk_ids: list[str], started: float, retrieved: Retrieved
+) -> StreamingResponse:
     stack = AsyncExitStack()
     stream = await open_stream(stack, body.messages(context))
     return StreamingResponse(
-        stream_answer(stack, stream, started, chunk_ids, body.retrieval, body.rerank),
+        stream_answer(stack, stream, started, chunk_ids, body.retrieval, retrieved.reranked, retrieved.rerank_error),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
@@ -629,7 +669,9 @@ def describe_errors(e: ValidationError) -> list[str]:
     ]
 
 
-async def json_response(body: AskRequest, context: str, chunk_ids: list[str], started: float) -> dict:
+async def json_response(
+    body: AskRequest, context: str, chunk_ids: list[str], started: float, retrieved: Retrieved
+) -> dict:
     """Ask for a structured answer and validate it, retrying once if it's malformed.
 
     Validation is the guardrail: an answer that doesn't match StructuredAnswer
@@ -672,7 +714,8 @@ async def json_response(body: AskRequest, context: str, chunk_ids: list[str], st
         "invalid_citations": invalid_citations,
         "retrieved_chunk_ids": chunk_ids,
         "retrieval": body.retrieval,
-        "rerank": body.rerank,
+        "rerank": retrieved.reranked,
+        "rerank_error": retrieved.rerank_error,
     }
 
 
@@ -800,16 +843,18 @@ def debug_retrieve(
         raise HTTPException(400, "q is empty. Pass a question, such as /debug/retrieve?q=remote+AI+PM+roles.")
     search_filter = parse_filter(filter)
     try:
-        store, hits = search_store(question, k, search_filter, mode, rerank)
+        retrieved = search_store(question, k, search_filter, mode, rerank)
+        store, hits = retrieved.store, retrieved.hits
     except vector_store.VectorStoreError as e:
         logger.error("/debug/retrieve failed: %s (cause: %s)", e, type(e.__cause__).__name__)
         raise HTTPException(e.status_code, str(e)) from e
     latency_ms = round((time.perf_counter() - started) * 1000)
     # Counts and timing only, never the question or chunk text.
     logger.info(
-        "/debug/retrieve mode=%s rerank=%s k=%d filter_keys=%s hits=%d latency_ms=%d",
+        "/debug/retrieve mode=%s rerank=%s rerank_fallback=%s k=%d filter_keys=%s hits=%d latency_ms=%d",
         mode,
         rerank,
+        retrieved.rerank_error is not None,
         k,
         sorted(search_filter),
         len(hits),
@@ -837,8 +882,9 @@ def debug_retrieve(
         "backend": store.backend,
         "embedding_model": vector_store.EMBEDDING_MODEL,
         "retrieval": mode,
-        "rerank": rerank,
-        "rerank_model": reranking.RERANK_MODEL if rerank else None,
+        "rerank": retrieved.reranked,
+        "rerank_model": reranking.RERANK_MODEL if retrieved.reranked else None,
+        "rerank_error": retrieved.rerank_error,
         "chunks": chunks,
         "latency_ms": latency_ms,
     }

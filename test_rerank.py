@@ -135,3 +135,29 @@ def test_debug_retrieve_reranks_candidates(store, no_claude, fake_reranker, mode
     assert len(body["chunks"]) == 2
     assert body["chunks"][0]["document_id"] == "acme"
     assert body["chunks"][0]["rerank_score"] == 4.0
+
+
+def test_debug_retrieve_falls_back_to_retrieval_order_when_rerank_fails(store, no_claude, monkeypatch):
+    def failing(query, texts):
+        raise VectorStoreError("The Pinecone rerank request failed (ServiceException).")
+
+    monkeypatch.setattr(rerank, "get_reranker", lambda: failing)
+    texts = [
+        "AI product manager remote role",
+        "Product manager role",
+        "Manager of the warehouse",
+        "Forklift operator night shift",
+        "Compliance analyst",
+    ]
+    for i, text in enumerate(texts):
+        store.add_document(f"p{i}", text, {"source": f"p{i}.txt"})
+    plain = client.get("/debug/retrieve", params={"q": "AI product manager remote", "k": 2}).json()
+
+    r = client.get("/debug/retrieve", params={"q": "AI product manager remote", "k": 2, "rerank": "true"})
+
+    assert r.status_code == 200
+    body = r.json()
+    assert body["rerank"] is False and body["rerank_model"] is None
+    assert body["rerank_error"] == "The Pinecone rerank request failed (ServiceException)."
+    assert [c["document_id"] for c in body["chunks"]] == [c["document_id"] for c in plain["chunks"]]
+    assert all(c["rerank_score"] is None for c in body["chunks"])

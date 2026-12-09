@@ -266,7 +266,7 @@ def test_retrieve_returns_the_closest_chunks_first(store, no_claude):
         "text": "AI product manager for an LLM evaluation platform",
     }
     assert body["retrieval"] == "dense"
-    assert body["rerank"] is False and body["rerank_model"] is None
+    assert body["rerank"] is False and body["rerank_model"] is None and body["rerank_error"] is None
     assert second["document_id"] == "globex-2"
     assert 1 >= first["similarity"] > second["similarity"]
 

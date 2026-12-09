@@ -219,3 +219,14 @@ def test_rerank_is_sent_and_shown(api):
 
     assert api.calls[0]["json"]["rerank"] is True
     assert any("by Hybrid (embeddings + keywords) retrieval, reranked" in c.value for c in at.caption)
+
+
+def test_a_rerank_fallback_is_shown(api):
+    api.responses.append((200, {**GROUNDED, "rerank": False, "rerank_error": "The Pinecone rerank request failed (TooManyRequestsError)."}))
+    at = run_page()
+
+    at.checkbox(key="rerank").check()
+    at = ask(at)
+
+    assert any("Rerank didn't run (The Pinecone rerank request failed" in w.value for w in at.warning)
+    assert at.success  # the answer itself still shows

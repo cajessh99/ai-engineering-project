@@ -125,6 +125,12 @@ with ask_tab:
                 + "\n".join(f"- `{err}`" for err in body["validation_errors"])
             )
 
+        if body.get("rerank_error"):
+            st.warning(
+                f"Rerank didn't run ({body['rerank_error']}), so the chunks are in retrieval order, "
+                "the same as with Rerank off."
+            )
+
         answer = body["answer"]
         cited = answer.get("sources", [])
         retrieved = body.get("retrieved_chunk_ids", [])
