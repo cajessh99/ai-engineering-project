@@ -20,3 +20,8 @@ Rules for personal data:
 - **Ingest only job postings.** `/ingest` sends document text to OpenAI for embeddings and stores it in Pinecone or Chroma. Never ingest `profile.md`, the salary floor or anything containing them.
 - **Eval artifacts hold scores, labels and posting IDs.** Saved eval runs record verdicts, metrics and prompt versions, without the profile text or salary floor.
 - **Check before every commit.** Run `git status` and confirm that `profile.md`, `.env` and any file containing their contents are absent from what's being committed. If a new kind of personal data appears, add it to the table above and to `.gitignore` in the same change.
+
+## Checking changes that depend on Claude's answers
+
+- **One run proves nothing.** Run any check of what Claude answers (refuse, answer, cite) at least 3 times before calling a prompt or retrieval change fixed. Single runs flip.
+- **Debug the Streamlit page with its own request.** Send `/ask` exactly the JSON `demo_page.py` sends, or run the page with Streamlit's `AppTest` against the live `API_URL`, and ask for the page's "Raw JSON response" before guessing.

@@ -21,12 +21,16 @@ Neither endpoint has any login. Anyone with the Render URL can write to the vect
 
 **Recommended default:** A. Deploy, look at memory in the Render dashboard, and split the requirements only if it's tight.
 
-## 3. Should the evaluation approach from the course's `northwind-rag` exercise come over?
+## 3. How should answers be evaluated, now that retrieval is measured?
 
-The course exercise (`AI-Internship/.../northwind-rag`) measures retrieval with a question set, hit rate and MRR, and checks the answers with a golden set. Its key finding: the chunk size with the best retrieval scores (300/50) gave worse answers than 800/120. This project has no retrieval measurement yet, and `PROJECT.md` promises measured quality.
+**Settled on 2026-12-09:** retrieval is measured. `eval_retrieval.py` scores hit rate@k and MRR across chunk sizes and retrieval modes (dense, hybrid, either with rerank), using the course's 17 Northwind questions (made-up company data). The results are in `docs/chunk-size-comparison.md`. Storing `chunk_size` and `chunk_overlap` in chunk metadata (the old option B) wasn't needed, because the eval builds a throwaway index for each setting.
 
-- **Option A:** build a small golden set of made-up job postings and questions, with hit rate and MRR, before tuning `/ask`.
-- **Option B:** also store `chunk_size` and `chunk_overlap` in each chunk's metadata, as `northwind-rag` does, to spot data ingested under old settings.
+**Still open, for two reasons:**
+- **Hit rate was counted per document, not per chunk.** Fixed by option A below: answer-level scores are in `docs/chunk-size-comparison.md`. They confirm the gap. "Can I take my work laptop home for personal use?" counts as a hit at the document level in every mode, but its answer chunk is never in the top 5 at 800/100, and `/ask` refuses it live.
+- **Retrieval scores don't measure answers.** 300/50 chunks retrieve best, but the course found small chunks gave less complete answers. Hybrid + rerank retrieves best, but it refused the workplace-injury question once in 8 live runs.
+
+- **Option A (done 2026-12-09):** label each question with its answer sentence (`expected_text`), and count a hit when a retrieved chunk contains it. This is cheap and needs no Claude calls.
+- **Option B:** add answer scoring as well: run `/ask` several times per question and record refused / answered / cited-the-right-chunk, or grade answers against a golden set as the course's `northwind-rag` does.
 - **Option C:** wait until the capstone fit check exists and evaluate that instead.
 
-**Recommended default:** A before wiring retrieval into `/ask`, with B added at the same time since it's a small change. Keep the golden set made-up, per `CLAUDE.md`.
+**Recommended default:** B next (A is done), before changing the default retrieval mode or the chunk size. Keep the questions made-up or course sample data, per `CLAUDE.md`.

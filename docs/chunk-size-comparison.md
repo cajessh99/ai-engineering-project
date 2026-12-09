@@ -135,13 +135,56 @@ Questions whose expected document wasn't ranked first:
   that call's latency. Rerank calls are billed by Pinecone, so check the usage limits of
   your plan.
 
+## Answer-level results
+
+The tables above count a hit when **any** chunk of the expected document comes back. That
+overstates success: Claude can only answer from a chunk that holds the answer. Each question
+now carries a verbatim snippet of its answer (`expected_text`), and a hit at the answer level
+means a top-k chunk contains it. Same 17 questions and three settings, all four modes
+(`evals/results/2026-12-09-answer-level.json`):
+
+| mode | chunk size/overlap | doc hit@5 | answer hit@1 | answer hit@5 | answer MRR@5 |
+|---|---|---|---|---|---|
+| dense | 800/100 | 94% | 71% | 82% | 0.765 |
+| hybrid | 800/100 | 100% | 76% | 94% | 0.843 |
+| dense+rerank | 800/100 | 100% | 82% | 94% | 0.865 |
+| hybrid+rerank | 800/100 | 100% | 82% | 94% | 0.865 |
+| dense | 300/50 | 100% | 76% | 94% | 0.853 |
+| hybrid | 300/50 | 100% | 65% | 100% | 0.788 |
+| dense+rerank | 300/50 | 100% | 88% | 100% | 0.914 |
+| hybrid+rerank | 300/50 | 100% | 88% | 100% | 0.914 |
+| dense | 1500/200 | 88% | 53% | 71% | 0.608 |
+| hybrid | 1500/200 | 100% | 71% | 100% | 0.786 |
+| dense+rerank | 1500/200 | 94% | 82% | 94% | 0.873 |
+| hybrid+rerank | 1500/200 | 94% | 82% | 94% | 0.873 |
+
+What changes:
+
+- **The gap is real but modest at 800/100:** 6 to 12 points below the document level at k = 5. Dense
+  at 800/100 loses the most: the recharge question gets the right document but not the
+  chunk with "90 minute recharge".
+- **"Can I take my work laptop home for personal use?" is missed in every mode at 800/100**,
+  though its document always counts as found. The answer ("Limited personal use is
+  tolerated…") never mentions a laptop or home. This matches the live refusal in
+  `docs/proof-live.md`, which the document-level eval couldn't show.
+- **Large chunks look worse than before.** Dense at 1500/200 finds the answer in the top 5
+  for only 71% of questions, against 88% at the document level.
+- **Reranking helps most at the answer level.** It lifts answer hit@1 by 6 to 29 points at
+  every setting, and at 300/50 it reaches 100% hit@5 with the best MRR (0.914).
+- **Three answers are partial by design** (`coverage: partial`): the docs answer the
+  ergonomics, injury and social media questions only in part. They're scored on the part
+  the docs do cover.
+
+This is still retrieval only. It doesn't say whether Claude answers well from what comes back.
+
 ## Decision
 
 **Keep 800/100, and offer hybrid search and reranking as options.** Hybrid at 800/100 reaches 100% hit@5, the same as
 dense at 300/50, while each chunk keeps about 3.5 times as much context for Claude to answer
 from. 300/50 with hybrid scores higher still (MRR@5 0.971), but small chunks still risk
-incomplete answers. That can only be settled by scoring answers as well as retrieval, which
-is the next eval to add.
+incomplete answers. At the answer level, 300/50 with rerank leads (100% hit@5, MRR@5 0.914
+against 94% and 0.865 at 800/100), which strengthens the case for smaller chunks but doesn't
+settle it: that needs scoring Claude's answers, which is the next eval to add.
 
 For `/ask`, hybrid + rerank is the strongest combination measured: 100% hit@5 and 94%
 hit@1. It stays opt-in, not the default, until it has run on Render for a while and the

@@ -3,15 +3,33 @@
 For each chunk setting it builds a throwaway in-memory Chroma index of the
 documents in `--docs`, chunked by the app's own `chunk_text` and embedded with
 the app's model (OpenAI text-embedding-3-small), then asks every question in
-`--questions` and checks whether the expected document comes back:
+`--questions` and scores what comes back at two levels:
 
-    hit rate@k  share of questions whose expected document is in the top k chunks
-    MRR@k       mean of 1/rank of the first chunk from that document (0 if absent)
+    document level  a hit when any chunk of the expected document is in the top k
+    answer level    a hit when a top-k chunk contains the answer itself (expected_text)
 
-Questions are a JSON list of {"question": ..., "expected_source": "<file name>"}.
+    hit rate@k  share of questions with a hit in the top k
+    MRR@k       mean of 1/rank of the first hit (0 if none in the top k)
+
+The answer level is the one that matters for /ask: Claude can only answer from a
+chunk that holds the answer, and a different chunk of the right document doesn't
+help. The document level is kept to compare with earlier runs.
+
+Questions are a JSON list of
+
+    {"question": "...", "expected_source": "<file name>",
+     "expected_text": "<a short verbatim snippet of the answer>" or ["<snippet>", "<alternative>"],
+     "coverage": "full" or "partial"}
+
+`expected_text` matches ignoring case and whitespace (documents wrap lines
+mid-sentence), and each snippet must appear in its `expected_source`, or the run
+stops. A question without `expected_text` counts only at the document level.
+`coverage: partial` marks a question the documents answer only in part; it is
+reported, not scored differently.
+
 Nothing is written to Pinecone or chroma_db/, and no Claude call is made. Each
 question is embedded once and reused across settings, so a run costs a fraction
-of a cent.
+of a cent (rerank modes add one Pinecone rerank call per question).
 
     python eval_retrieval.py --docs path/to/northwind-sample-docs
     python eval_retrieval.py --docs ... --settings 800:100 300:50 1500:200 -k 1 3 5 --out evals/results/run.json
@@ -34,12 +52,13 @@ import hybrid
 import rerank
 import vector_store
 from ingest_folder import IngestError, find_files
-from vector_store import ChromaVectorStore, Embedder
+from vector_store import ChromaVectorStore, Embedder, SearchHit
 
 DEFAULT_SETTINGS = ["800:100", "300:50"]
 DEFAULT_KS = [1, 3, 5]
 DEFAULT_MODES = ["dense"]
 DEFAULT_QUESTIONS = Path(__file__).parent / "evals" / "northwind_questions.json"
+LEVELS = ("document", "answer")
 
 
 @dataclass(frozen=True)
@@ -56,6 +75,8 @@ class ChunkSetting:
 class Case:
     question: str
     expected_source: str
+    expected_text: list[str] = field(default_factory=list)  # any one of these snippets is the answer
+    coverage: str = "full"
 
 
 @dataclass
@@ -64,17 +85,24 @@ class QuestionResult:
     expected_source: str
     rank: int | None  # 1-based rank of the first chunk from expected_source, None if not in the top max(k)
     retrieved_sources: list[str]
+    # 1-based rank of the first chunk containing expected_text; None if none in the top max(k) or unlabeled.
+    answer_rank: int | None = None
+    retrieved_chunks: list[str] = field(default_factory=list)  # "document_id:chunk_index", best first
+    labeled: bool = False  # has expected_text, so it counts at the answer level
 
 
 @dataclass
 class SettingResult:
-    mode: str  # retrieval mode: dense or hybrid
+    mode: str  # retrieval mode: dense, hybrid, dense+rerank or hybrid+rerank
     chunk_size: int
     chunk_overlap: int
     chunks: int
     avg_chunk_chars: int
-    scores: dict[str, dict[str, float]]  # "k=5" -> {"hit_rate": ..., "mrr": ...}
+    # "k=5" -> {"hit_rate", "mrr"} (document level) and {"answer_hit_rate", "answer_mrr"}
+    scores: dict[str, dict[str, float]]
     questions: list[QuestionResult] = field(default_factory=list)
+    # Questions whose answer snippet no single chunk contains at this setting (split across chunks).
+    answer_split: list[str] = field(default_factory=list)
 
 
 def parse_setting(text: str) -> ChunkSetting:
@@ -90,7 +118,34 @@ def parse_setting(text: str) -> ChunkSetting:
 
 def load_cases(path: Path) -> list[Case]:
     raw = json.loads(path.read_text(encoding="utf-8"))
-    return [Case(item["question"], item["expected_source"]) for item in raw]
+    cases = []
+    for item in raw:
+        expected = item.get("expected_text") or []
+        if isinstance(expected, str):
+            expected = [expected]
+        cases.append(Case(item["question"], item["expected_source"], list(expected), item.get("coverage", "full")))
+    return cases
+
+
+def normalize(text: str) -> str:
+    """Lowercased, with every run of whitespace as one space: documents wrap lines mid-sentence."""
+    return " ".join(text.split()).lower()
+
+
+def contains_answer(text: str, snippets: list[str]) -> bool:
+    flat = normalize(text)
+    return any(normalize(snippet) in flat for snippet in snippets)
+
+
+def check_labels(docs: list[Path], cases: list[Case]) -> list[str]:
+    """Problems with the answer labels: a snippet that isn't in its expected document."""
+    texts = {path.name: normalize(path.read_text(encoding="utf-8")) for path in docs}
+    problems = []
+    for case in cases:
+        for snippet in case.expected_text:
+            if normalize(snippet) not in texts.get(case.expected_source, ""):
+                problems.append(f"{case.question!r}: {snippet!r} is not in {case.expected_source}")
+    return problems
 
 
 class CachingEmbedder:
@@ -128,17 +183,41 @@ def first_rank(sources: list[str], expected: str) -> int | None:
     return sources.index(expected) + 1 if expected in sources else None
 
 
+def first_answer_rank(hits: list[SearchHit], case: Case) -> int | None:
+    """Rank of the first hit from the expected document that contains the answer snippet."""
+    if not case.expected_text:
+        return None
+    for rank, hit in enumerate(hits, start=1):
+        if hit.metadata.get("source") == case.expected_source and contains_answer(hit.text, case.expected_text):
+            return rank
+    return None
+
+
+def rank_scores(ranks: list[int | None], k: int, n: int) -> tuple[float, float]:
+    within = [rank for rank in ranks if rank is not None and rank <= k]
+    n = n or 1
+    return round(len(within) / n, 4), round(sum(1 / rank for rank in within) / n, 4)
+
+
 def score(results: list[QuestionResult], k: int) -> dict[str, float]:
-    ranks = [r.rank if r.rank is not None and r.rank <= k else None for r in results]
-    n = len(results) or 1
-    return {
-        "hit_rate": round(sum(rank is not None for rank in ranks) / n, 4),
-        "mrr": round(sum(1 / rank for rank in ranks if rank) / n, 4),
-    }
+    hit_rate, mrr = rank_scores([r.rank for r in results], k, len(results))
+    labeled = [r for r in results if r.labeled]
+    answer_hit_rate, answer_mrr = rank_scores([r.answer_rank for r in labeled], k, len(labeled))
+    return {"hit_rate": hit_rate, "mrr": mrr, "answer_hit_rate": answer_hit_rate, "answer_mrr": answer_mrr}
 
 
-# Returns the ranked sources for one question.
-Searcher = Callable[[str, int], list[str]]
+def split_answers(stored: list[str], cases: list[Case]) -> list[str]:
+    """Labeled questions whose answer no single stored chunk contains."""
+    flat = [normalize(text) for text in stored]
+    return [
+        case.question
+        for case in cases
+        if case.expected_text and not any(normalize(s) in chunk for s in case.expected_text for chunk in flat)
+    ]
+
+
+# Returns the top hits for one question.
+Searcher = Callable[[str, int], list[SearchHit]]
 
 
 # The API's retrieval options: dense or hybrid, each with or without reranking.
@@ -146,7 +225,7 @@ MODES = [*hybrid.MODES, *(f"{mode}+rerank" for mode in hybrid.MODES)]
 
 
 def searcher(store: ChromaVectorStore, mode: str, scorer: rerank.Scorer | None = None) -> Searcher:
-    """Ranked sources for a question, retrieved the way the API does for `mode`.
+    """The top hits for a question, retrieved the way the API does for `mode`.
 
     "<mode>+rerank" retrieves `hybrid.candidates(k)` chunks by <mode>, then keeps
     the `k` that `scorer` (Pinecone's rerank model by default) rates highest.
@@ -154,27 +233,24 @@ def searcher(store: ChromaVectorStore, mode: str, scorer: rerank.Scorer | None =
     base, _, suffix = mode.partition("+")
     if mode not in MODES:
         raise ValueError(f"unknown mode {mode!r}")
-    if base == "hybrid":
-        keyword_index = hybrid.BM25Index(store.all_chunks())
-        retrieve = lambda question, n: hybrid.hybrid_search(store, keyword_index, question, n)  # noqa: E731
-    else:
-        retrieve = store.search
+    keyword_index = hybrid.BM25Index(store.all_chunks()) if base == "hybrid" else None
     if suffix == "rerank":
         scorer = scorer or rerank.get_reranker()
 
-        def search(question: str, k: int) -> list[str]:
+        def search(question: str, k: int) -> list[SearchHit]:
             n = hybrid.candidates(k)
             # The same candidates /ask reranks: hybrid at the depth of a k search.
             pool = (
                 hybrid.hybrid_search(store, keyword_index, question, n, depth=n)
-                if base == "hybrid"
+                if keyword_index is not None
                 else store.search(question, n)
             )
-            hits = rerank.rerank(pool, question, k, scorer)
-            return [hit.metadata["source"] for hit in hits]
+            return rerank.rerank(pool, question, k, scorer)
 
         return search
-    return lambda question, k: [hit.metadata["source"] for hit in retrieve(question, k)]
+    if keyword_index is not None:
+        return lambda question, k: hybrid.hybrid_search(store, keyword_index, question, k)
+    return store.search
 
 
 def evaluate_setting(
@@ -195,8 +271,19 @@ def evaluate_mode(
     k_max = max(ks)
     questions = []
     for case in cases:
-        sources = search(case.question, k_max)
-        questions.append(QuestionResult(case.question, case.expected_source, first_rank(sources, case.expected_source), sources))
+        hits = search(case.question, k_max)
+        sources = [hit.metadata["source"] for hit in hits]
+        questions.append(
+            QuestionResult(
+                question=case.question,
+                expected_source=case.expected_source,
+                rank=first_rank(sources, case.expected_source),
+                retrieved_sources=sources,
+                answer_rank=first_answer_rank(hits, case),
+                retrieved_chunks=[f"{hit.document_id}:{hit.chunk_index}" for hit in hits],
+                labeled=bool(case.expected_text),
+            )
+        )
     return SettingResult(
         mode=mode,
         chunk_size=setting.size,
@@ -205,11 +292,13 @@ def evaluate_mode(
         avg_chunk_chars=round(sum(map(len, stored)) / len(stored)) if stored else 0,
         scores={f"k={k}": score(questions, k) for k in ks},
         questions=questions,
+        answer_split=split_answers(stored, cases),
     )
 
 
-def results_table(results: list[SettingResult], ks: list[int]) -> str:
-    """A Markdown table: one row per setting, hit rate and MRR at each k."""
+def results_table(results: list[SettingResult], ks: list[int], level: str = "document") -> str:
+    """A Markdown table: one row per mode and setting, hit rate and MRR at each k, at `level`."""
+    hit_key, mrr_key = ("hit_rate", "mrr") if level == "document" else ("answer_hit_rate", "answer_mrr")
     header = "| mode | chunk size/overlap | chunks | avg chars | " + " | ".join(f"hit@{k} | MRR@{k}" for k in ks) + " |"
     divider = "|" + "---|" * (4 + 2 * len(ks))
     rows = []
@@ -217,19 +306,22 @@ def results_table(results: list[SettingResult], ks: list[int]) -> str:
         cells = [r.mode, f"{r.chunk_size}/{r.chunk_overlap}", str(r.chunks), str(r.avg_chunk_chars)]
         for k in ks:
             s = r.scores[f"k={k}"]
-            cells += [f"{s['hit_rate']:.0%}", f"{s['mrr']:.3f}"]
+            cells += [f"{s[hit_key]:.0%}", f"{s[mrr_key]:.3f}"]
         rows.append("| " + " | ".join(cells) + " |")
     return "\n".join([header, divider, *rows])
 
 
-def misses(result: SettingResult, k: int) -> list[QuestionResult]:
+def misses(result: SettingResult, k: int, level: str = "document") -> list[QuestionResult]:
+    if level == "answer":
+        return [q for q in result.questions if q.labeled and (q.answer_rank is None or q.answer_rank > k)]
     return [q for q in result.questions if q.rank is None or q.rank > k]
 
 
 def main(argv: list[str] | None = None, embed: Embedder | None = None, scorer: rerank.Scorer | None = None) -> int:
     parser = argparse.ArgumentParser(description="Compare retrieval at several chunk sizes (hit rate@k, MRR).")
     parser.add_argument("--docs", type=Path, required=True, help="Folder of .txt/.md documents to index.")
-    parser.add_argument("--questions", type=Path, default=DEFAULT_QUESTIONS, help="JSON list of question/expected_source.")
+    parser.add_argument("--questions", type=Path, default=DEFAULT_QUESTIONS,
+                        help="JSON list of question, expected_source and expected_text.")
     parser.add_argument("--settings", nargs="+", type=parse_setting, default=[parse_setting(s) for s in DEFAULT_SETTINGS],
                         metavar="SIZE:OVERLAP", help=f"Chunk settings to compare (default {' '.join(DEFAULT_SETTINGS)}).")
     parser.add_argument("--modes", nargs="+", choices=MODES, default=DEFAULT_MODES,
@@ -256,6 +348,12 @@ def main(argv: list[str] | None = None, embed: Embedder | None = None, scorer: r
     if unknown:
         print(f"error: expected_source not among the documents: {unknown}", file=sys.stderr)
         return 2
+    problems = check_labels(docs, cases)
+    if problems:
+        print("error: answer labels that don't match their documents:", file=sys.stderr)
+        for problem in problems:
+            print(f"  - {problem}", file=sys.stderr)
+        return 2
 
     needs_reranker = scorer is None and any(m.endswith("+rerank") for m in args.modes)
     if embed is None or needs_reranker:
@@ -270,21 +368,41 @@ def main(argv: list[str] | None = None, embed: Embedder | None = None, scorer: r
             return 2
     caching = CachingEmbedder(embed)
 
-    print(f"{len(docs)} documents, {len(cases)} questions, model {vector_store.EMBEDDING_MODEL}\n")
+    labeled = sum(bool(c.expected_text) for c in cases)
+    partial = sum(c.coverage == "partial" for c in cases)
+    print(f"{len(docs)} documents, {len(cases)} questions ({labeled} with answer labels, {partial} partly answered "
+          f"by the docs), model {vector_store.EMBEDDING_MODEL}\n")
     try:
         results = [r for s in args.settings for r in evaluate_setting(docs, cases, s, ks, caching, args.modes, scorer)]
     except vector_store.VectorStoreError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
-    print(results_table(results, ks))
+    print("Document level (any chunk of the expected document):\n")
+    print(results_table(results, ks, "document"))
+    if labeled:
+        print("\nAnswer level (a chunk containing the answer):\n")
+        print(results_table(results, ks, "answer"))
 
     k_report = max(ks)
+    level = "answer" if labeled else "document"
+    reported_splits = set()
     for r in results:
-        missed = misses(r, k_report)
+        setting = (r.chunk_size, r.chunk_overlap)
+        if r.answer_split and setting not in reported_splits:
+            reported_splits.add(setting)
+            print(f"\nAt {r.chunk_size}/{r.chunk_overlap}, no single chunk holds the whole answer to:")
+            for question in r.answer_split:
+                print(f"  - {question}")
+        missed = misses(r, k_report, level)
         if missed:
-            print(f"\nMissed by {r.mode} at {r.chunk_size}/{r.chunk_overlap}, k={k_report}:")
+            print(f"\nMissed at the {level} level by {r.mode} at {r.chunk_size}/{r.chunk_overlap}, k={k_report}:")
             for q in missed:
-                print(f"  - {q.question}  (expected {q.expected_source}, got {q.retrieved_sources[:k_report]})")
+                where = (
+                    f"document retrieved at rank {q.rank}, but not the answer chunk"
+                    if q.rank and level == "answer"
+                    else "document not retrieved"
+                )
+                print(f"  - {q.question}  ({where}; got {q.retrieved_chunks[:k_report]})")
     print(f"\nTexts embedded: {caching.texts_embedded}")
 
     if args.out:

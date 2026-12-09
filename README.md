@@ -175,8 +175,11 @@ A live run and the proof requests for the assignment are in
 
 ## Evaluate retrieval
 
-`eval_retrieval.py` scores retrieval on its own (hit rate@k and MRR) at several chunk sizes.
-It builds a throwaway in-memory index per setting with the app's chunker and embedding
+`eval_retrieval.py` scores retrieval on its own (hit rate@k and MRR) at several chunk sizes,
+at two levels: the **document level** (any chunk of the right document came back) and the
+**answer level** (a chunk containing the answer came back). Each question in
+`evals/northwind_questions.json` carries a short verbatim `expected_text` snippet of its answer.
+The run stops if a snippet isn't in its document. It builds a throwaway in-memory index per setting with the app's chunker and embedding
 model, so it doesn't touch Pinecone, and it makes no Claude calls:
 
 ```bash
