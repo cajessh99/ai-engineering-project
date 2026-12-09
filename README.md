@@ -182,6 +182,8 @@ model, so it doesn't touch Pinecone, and it makes no Claude calls:
 ```bash
 python eval_retrieval.py --docs path/to/northwind-sample-docs --settings 800:100 300:50 1500:200 -k 1 3 5
 python eval_retrieval.py --docs path/to/northwind-sample-docs --modes dense hybrid   # also compare hybrid search
+python eval_retrieval.py --docs path/to/northwind-sample-docs --settings 800:100 \
+  --modes dense hybrid dense+rerank hybrid+rerank      # and reranking (one Pinecone rerank call per question)
 ```
 
 Results and what they mean: [`docs/chunk-size-comparison.md`](docs/chunk-size-comparison.md).
@@ -288,8 +290,9 @@ answers have no schema, so there the prompt alone asks for the line.
 | `force_bad` | boolean | `false` | Guardrail demo, JSON mode only (see below) |
 | `filter` | object | `{}` | Retrieve only chunks whose metadata matches every key, such as `{"source": "doc3_security.txt"}` or `{"company": "Acme", "remote": true}`. Values are strings, numbers or booleans; `text` can't be used. See [Metadata filtering](#metadata-filtering) |
 | `retrieval` | `"dense"` or `"hybrid"` | `"dense"` | How chunks are retrieved: embeddings only, or embeddings fused with BM25 keyword search. See [Hybrid search](#hybrid-search) |
+| `rerank` | boolean | `false` | Retrieve 20 candidates, then keep the 5 a rerank model scores highest. Works with either `retrieval`. See [Reranking](#reranking) |
 
-The JSON response and the stream's `done` event echo `retrieval`.
+The JSON response and the stream's `done` event echo `retrieval` and `rerank`.
 
 ### Metadata filtering
 
@@ -351,6 +354,36 @@ fixed every dense miss ([full results](docs/chunk-size-comparison.md#hybrid-sear
 | 1500/200 | 88% / 0.824 | **100% / 0.912** |
 
 The Streamlit page's **Retrieval** switch sends `dense` or `hybrid`.
+
+### Reranking
+
+With `"rerank": true` (`rerank=true` on `/debug/retrieve`), retrieval runs in two stages:
+
+1. Dense or hybrid retrieval returns `max(20, 4k)` candidates instead of `k`.
+2. Pinecone's hosted rerank model, `bge-reranker-v2-m3`, reads the question together with
+   each candidate and scores how well it answers. The top `k` by that score go to Claude, in
+   that order.
+
+Embedding search compares two vectors made separately. A reranker (a cross-encoder) reads
+the question and the chunk together, so it judges relevance more precisely, but it costs a
+model call per question, so it only sees the shortlist. It is called through the Pinecone
+SDK the app already uses, so it needs `PINECONE_API_KEY` even with Chroma. Only the question
+and chunk texts are sent. A missing key fails the request before any embedding or Claude
+call.
+
+Measured on the Northwind docs at 800/100 ([full results](docs/chunk-size-comparison.md#reranking)):
+
+| Retrieval | hit@1 | hit@5 | MRR@5 |
+| --- | --- | --- | --- |
+| dense | 82% | 94% | 0.882 |
+| hybrid | 82% | 100% | 0.912 |
+| dense + rerank | **94%** | **100%** | **0.953** |
+| hybrid + rerank | **94%** | **100%** | **0.953** |
+
+Reranking puts the right document first far more often. The one question it doesn't, the
+workplace-injury question, has its answer in one sentence of a chunk that is otherwise
+about robots: the reranker scores the whole chunk and ranks it 5th, while hybrid alone ranks
+it 2nd. The Streamlit page's **Rerank** box sends `rerank`.
 
 ### JSON response (the default)
 
@@ -535,6 +568,7 @@ embeddings call.
 | `q` | required | The question. Missing or blank returns 400 |
 | `k` | `5` | How many chunks to return, 1–20 |
 | `filter` | none | Metadata filter as JSON, such as `{"source": "doc3_security.txt"}`, the same as `/ask`'s. Invalid JSON or values return 400 |
+| `rerank` | `false` | Rerank 20 candidates and keep the best `k`, the same as `/ask`'s `rerank`. Chunks then carry `rerank_score`, and the response names the `rerank_model` |
 | `mode` | `dense` | `dense` or `hybrid`, the same as `/ask`'s `retrieval`. Hybrid chunks also carry `keyword_score` (BM25, `null` when no word matched) and `fused_score` (the RRF score they're ordered by); `similarity` is `null` for a chunk only keyword search found |
 
 ```json
@@ -543,6 +577,8 @@ embeddings call.
   "backend": "chroma",
   "embedding_model": "text-embedding-3-small",
   "retrieval": "dense",
+  "rerank": false,
+  "rerank_model": null,
   "chunks": [
     {
       "document_id": "example-1",
@@ -550,6 +586,7 @@ embeddings call.
       "similarity": 0.4445,
       "keyword_score": null,
       "fused_score": null,
+      "rerank_score": null,
       "source": "example-1.txt",
       "metadata": {},
       "text": "AI Product Manager. Own the roadmap for LLM features. Remote."

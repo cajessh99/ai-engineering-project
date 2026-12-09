@@ -94,10 +94,55 @@ python eval_retrieval.py --docs path/to/northwind-sample-docs \
   `doc4_product` chunk, and hybrid put `doc4_product:6`, the chunk with the answer, at
   rank 2.
 
+## Reranking
+
+Reranking at the live 800/100 setting: retrieve 20 candidates by dense or hybrid search,
+then keep the 5 that Pinecone's `bge-reranker-v2-m3` scores highest. Raw results are in
+[`evals/results/2026-12-09-rerank.json`](../evals/results/2026-12-09-rerank.json). The run
+made 34 rerank calls (17 questions × 2 rerank modes).
+
+```bash
+python eval_retrieval.py --docs path/to/northwind-sample-docs --settings 800:100 \
+  --modes dense hybrid dense+rerank hybrid+rerank -k 1 3 5 --out evals/results/2026-12-09-rerank.json
+```
+
+| mode | hit@1 | MRR@1 | hit@3 | MRR@3 | hit@5 | MRR@5 |
+|---|---|---|---|---|---|---|
+| dense | 82% | 0.824 | 94% | 0.882 | 94% | 0.882 |
+| hybrid | 82% | 0.824 | 100% | 0.912 | 100% | 0.912 |
+| dense+rerank | **94%** | **0.941** | 94% | **0.941** | 100% | **0.953** |
+| hybrid+rerank | **94%** | **0.941** | 94% | **0.941** | 100% | **0.953** |
+
+Questions whose expected document wasn't ranked first:
+
+| mode | not first |
+|---|---|
+| dense | workplace injury (missed), laptop for personal use (2nd), social media policy (2nd) |
+| hybrid | robot recharge time (2nd), workplace injury (2nd), laptop for personal use (2nd) |
+| dense+rerank, hybrid+rerank | workplace injury (5th) |
+
+- **Reranking fixes ranking.** 16 of 17 questions get the right document first, against 14
+  for dense or hybrid alone. That matters most when Claude is given fewer chunks, or for
+  the first chunk the answer leans on.
+- **Hybrid fixes recall, and reranking can partly undo it.** The injury answer is one
+  sentence inside a chunk about robot incidents. BM25 finds that sentence's words. The
+  reranker scores the whole chunk, sees mostly robot text, and ranks it 5th: still in the
+  top 5, but lower than hybrid alone put it (2nd).
+- **Dense+rerank and hybrid+rerank came out the same here,** because 20 dense candidates
+  already contained every expected document. Hybrid's candidates matter more when the
+  answer chunk ranks below 20 by embeddings, which a bigger corpus makes more likely.
+- **Cost:** one rerank call per question (20 chunks of about 200 tokens), which also adds
+  that call's latency. Rerank calls are billed by Pinecone, so check the usage limits of
+  your plan.
+
 ## Decision
 
-**Keep 800/100 and add hybrid search.** Hybrid at 800/100 reaches 100% hit@5, the same as
+**Keep 800/100, and offer hybrid search and reranking as options.** Hybrid at 800/100 reaches 100% hit@5, the same as
 dense at 300/50, while each chunk keeps about 3.5 times as much context for Claude to answer
 from. 300/50 with hybrid scores higher still (MRR@5 0.971), but small chunks still risk
 incomplete answers. That can only be settled by scoring answers as well as retrieval, which
 is the next eval to add.
+
+For `/ask`, hybrid + rerank is the strongest combination measured: 100% hit@5 and 94%
+hit@1. It stays opt-in, not the default, until it has run on Render for a while and the
+rerank calls fit the Pinecone plan.

@@ -17,6 +17,7 @@ from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, StringConstraints, ValidationError, model_validator
 
 import hybrid
+import rerank as reranking
 import vector_store
 from costs import estimate_cost_usd, usage_summary
 
@@ -145,6 +146,8 @@ class AskRequest(BaseModel):
     # "dense": embedding search only. "hybrid": embedding search fused with BM25
     # keyword search, which catches exact terms a long chunk's embedding dilutes.
     retrieval: RetrievalMode = "dense"
+    # Retrieve more candidates, then reorder them with a rerank model and keep the best.
+    rerank: bool = False
 
     @model_validator(mode="after")
     def check_history(self):
@@ -242,6 +245,7 @@ class AskResponse(AnswerStats):
         description="IDs (document_id:chunk_index) of the chunks put in the prompt, best match first."
     )
     retrieval: RetrievalMode = Field(description="How the chunks were retrieved: dense or hybrid.")
+    rerank: bool = Field(description="Whether the retrieved chunks were reordered by the rerank model.")
     attempts: int = Field(description="Calls to Claude it took to get a valid answer (tokens and cost cover all of them).")
     validation_errors: list[str] = Field(
         description="Why each rejected attempt failed validation; empty when the first answer was valid."
@@ -285,6 +289,9 @@ class RetrievedChunk(BaseModel):
     fused_score: float | None = Field(
         default=None, description="Hybrid only: the reciprocal-rank-fusion score the chunks are ordered by."
     )
+    rerank_score: float | None = Field(
+        default=None, description="With rerank only: the rerank model's relevance score, which sets the final order."
+    )
     source: str
     metadata: vector_store.Metadata = Field(description="The rest of the chunk's metadata, besides source.")
     text: str
@@ -295,6 +302,8 @@ class RetrieveResponse(BaseModel):
     backend: str = Field(description="The vector store searched: pinecone or chroma.")
     embedding_model: str
     retrieval: RetrievalMode = Field(description="How the chunks were retrieved: dense or hybrid.")
+    rerank: bool = Field(description="Whether the chunks were reordered by the rerank model.")
+    rerank_model: str | None = Field(description="The rerank model used, or null without rerank.")
     chunks: list[RetrievedChunk] = Field(description="The best-matching chunks, best first.")
     latency_ms: int
 
@@ -326,13 +335,24 @@ def get_keyword_cache() -> hybrid.KeywordIndexCache:
 
 
 def search_store(
-    question: str, k: int, filter: vector_store.SearchFilter | None, mode: RetrievalMode
+    question: str, k: int, filter: vector_store.SearchFilter | None, mode: RetrievalMode, rerank_hits: bool = False
 ) -> tuple[vector_store.VectorStore, list[vector_store.SearchHit]]:
-    """The store, and the `k` best chunks for `question` by `mode`. Blocks: call from a worker thread."""
+    """The store, and the `k` best chunks for `question` by `mode`. Blocks: call from a worker thread.
+
+    With `rerank_hits`, `hybrid.candidates(k)` chunks are retrieved and the
+    rerank model picks the best `k` of them.
+    """
     store = vector_store.get_store()
+    # Fail on a missing reranker key before spending an embeddings call.
+    scorer = reranking.get_reranker() if rerank_hits else None
+    n = hybrid.candidates(k) if rerank_hits else k
     if mode == "hybrid":
-        return store, hybrid.hybrid_search(store, get_keyword_cache().get(), question, k, filter or None)
-    return store, store.search(question, k, filter or None)
+        hits = hybrid.hybrid_search(store, get_keyword_cache().get(), question, n, filter or None)
+    else:
+        hits = store.search(question, n, filter or None)
+    if scorer is not None:
+        hits = reranking.rerank(hits, question, k, scorer)
+    return store, hits
 
 
 async def retrieve(
@@ -340,6 +360,7 @@ async def retrieve(
     k: int = ASK_RETRIEVE_K,
     filter: vector_store.SearchFilter | None = None,
     mode: RetrievalMode = "dense",
+    rerank_hits: bool = False,
 ) -> list[vector_store.SearchHit]:
     """Return the `k` best chunks for the question matching `filter`, by `mode`.
 
@@ -348,14 +369,15 @@ async def retrieve(
     """
     started = time.perf_counter()
     try:
-        _, hits = await run_in_threadpool(search_store, question, k, filter, mode)
+        _, hits = await run_in_threadpool(search_store, question, k, filter, mode, rerank_hits)
     except vector_store.VectorStoreError as e:
         logger.error("/ask retrieval failed: %s (cause: %s)", e, type(e.__cause__).__name__)
         raise HTTPException(e.status_code, str(e)) from e
     # Mode, counts, filter keys and timing only, never the question, filter values or chunk text.
     logger.info(
-        "/ask retrieval mode=%s k=%d filter_keys=%s hits=%d latency_ms=%d",
+        "/ask retrieval mode=%s rerank=%s k=%d filter_keys=%s hits=%d latency_ms=%d",
         mode,
+        rerank_hits,
         k,
         sorted(filter or {}),
         len(hits),
@@ -450,7 +472,12 @@ def sse(event: dict) -> str:
 
 
 async def stream_answer(
-    stack: AsyncExitStack, stream, started: float, chunk_ids: list[str], retrieval: RetrievalMode = "dense"
+    stack: AsyncExitStack,
+    stream,
+    started: float,
+    chunk_ids: list[str],
+    retrieval: RetrievalMode = "dense",
+    reranked: bool = False,
 ) -> AsyncIterator[str]:
     """Relay Claude's text as SSE events, ending with a `done` or `error` event."""
     async with stack:  # closes the Anthropic stream, also when the client disconnects
@@ -478,7 +505,9 @@ async def stream_answer(
         elif not sent_text:
             yield sse({"type": "error", "message": "Claude returned no text."})
         else:
-            yield sse({"type": "done", **stats, "retrieved_chunk_ids": chunk_ids, "retrieval": retrieval})
+            yield sse(
+                {"type": "done", **stats, "retrieved_chunk_ids": chunk_ids, "retrieval": retrieval, "rerank": reranked}
+            )
 
 
 @app.get("/")
@@ -537,7 +566,7 @@ async def ask(body: AskRequest):
     """
     require_credentials()
     started = time.perf_counter()
-    hits = await retrieve(body.question, filter=body.filter, mode=body.retrieval)
+    hits = await retrieve(body.question, filter=body.filter, mode=body.retrieval, rerank_hits=body.rerank)
     context = format_chunks(hits)
     chunk_ids = [chunk_id(hit) for hit in hits]
     if body.stream:
@@ -549,7 +578,7 @@ async def stream_response(body: AskRequest, context: str, chunk_ids: list[str], 
     stack = AsyncExitStack()
     stream = await open_stream(stack, body.messages(context))
     return StreamingResponse(
-        stream_answer(stack, stream, started, chunk_ids, body.retrieval),
+        stream_answer(stack, stream, started, chunk_ids, body.retrieval, body.rerank),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
@@ -618,6 +647,7 @@ async def json_response(body: AskRequest, context: str, chunk_ids: list[str], st
         "validation_errors": validation_errors,
         "retrieved_chunk_ids": chunk_ids,
         "retrieval": body.retrieval,
+        "rerank": body.rerank,
     }
 
 
@@ -724,6 +754,9 @@ def debug_retrieve(
     mode: Annotated[
         RetrievalMode, Query(description="dense: embeddings only. hybrid: embeddings fused with BM25 keyword search.")
     ] = "dense",
+    rerank: Annotated[
+        bool, Query(description="Retrieve more candidates, then keep the k the rerank model scores highest.")
+    ] = False,
 ):
     """Show which chunks retrieval finds for a question, without calling Claude.
 
@@ -733,6 +766,8 @@ def debug_retrieve(
     to check retrieval before it feeds /ask. Costs one embeddings call.
     With `mode=hybrid`, chunks are ranked by embedding and BM25 keyword search
     fused together, and each carries its keyword_score and fused_score.
+    With `rerank=true`, more candidates are retrieved and Pinecone's hosted
+    rerank model picks and orders the best `k`; each carries its rerank_score.
     """
     started = time.perf_counter()
     question = q.strip()
@@ -740,15 +775,16 @@ def debug_retrieve(
         raise HTTPException(400, "q is empty. Pass a question, such as /debug/retrieve?q=remote+AI+PM+roles.")
     search_filter = parse_filter(filter)
     try:
-        store, hits = search_store(question, k, search_filter, mode)
+        store, hits = search_store(question, k, search_filter, mode, rerank)
     except vector_store.VectorStoreError as e:
         logger.error("/debug/retrieve failed: %s (cause: %s)", e, type(e.__cause__).__name__)
         raise HTTPException(e.status_code, str(e)) from e
     latency_ms = round((time.perf_counter() - started) * 1000)
     # Counts and timing only, never the question or chunk text.
     logger.info(
-        "/debug/retrieve mode=%s k=%d filter_keys=%s hits=%d latency_ms=%d",
+        "/debug/retrieve mode=%s rerank=%s k=%d filter_keys=%s hits=%d latency_ms=%d",
         mode,
+        rerank,
         k,
         sorted(search_filter),
         len(hits),
@@ -765,6 +801,7 @@ def debug_retrieve(
                 similarity=None if hit.similarity is None else round(hit.similarity, 4),
                 keyword_score=None if hit.keyword_score is None else round(hit.keyword_score, 4),
                 fused_score=hit.fused_score,
+                rerank_score=hit.rerank_score,
                 source=source,
                 metadata=metadata,
                 text=hit.text,
@@ -775,6 +812,8 @@ def debug_retrieve(
         "backend": store.backend,
         "embedding_model": vector_store.EMBEDDING_MODEL,
         "retrieval": mode,
+        "rerank": rerank,
+        "rerank_model": reranking.RERANK_MODEL if rerank else None,
         "chunks": chunks,
         "latency_ms": latency_ms,
     }

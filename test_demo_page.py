@@ -88,7 +88,7 @@ def test_ask_posts_the_question_to_the_api(api):
     (call,) = api.calls
     assert call["method"] == "POST"
     assert call["url"] == "https://example-api.onrender.com/ask"
-    assert call["json"] == {"question": "Which roles are remote?", "force_bad": False, "retrieval": "dense"}
+    assert call["json"] == {"question": "Which roles are remote?", "force_bad": False, "retrieval": "dense", "rerank": False}
 
 
 def test_grounded_answer_shows_its_citations(api):
@@ -207,3 +207,15 @@ def test_hybrid_retrieval_is_sent_and_shown(api):
 
     assert api.calls[0]["json"]["retrieval"] == "hybrid"
     assert any("by Hybrid (embeddings + keywords) retrieval" in c.value for c in at.caption)
+
+
+def test_rerank_is_sent_and_shown(api):
+    api.responses.append((200, {**GROUNDED, "retrieval": "hybrid", "rerank": True}))
+    at = run_page()
+
+    at.radio(key="retrieval").set_value("hybrid")
+    at.checkbox(key="rerank").check()
+    at = ask(at)
+
+    assert api.calls[0]["json"]["rerank"] is True
+    assert any("by Hybrid (embeddings + keywords) retrieval, reranked" in c.value for c in at.caption)

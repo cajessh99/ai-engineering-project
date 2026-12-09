@@ -16,6 +16,7 @@ of a cent.
     python eval_retrieval.py --docs path/to/northwind-sample-docs
     python eval_retrieval.py --docs ... --settings 800:100 300:50 1500:200 -k 1 3 5 --out evals/results/run.json
     python eval_retrieval.py --docs ... --modes dense hybrid
+    python eval_retrieval.py --docs ... --modes dense hybrid dense+rerank hybrid+rerank --settings 800:100
 
 Only sample documents and job postings belong here, never profile.md.
 """
@@ -30,6 +31,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import hybrid
+import rerank
 import vector_store
 from ingest_folder import IngestError, find_files
 from vector_store import ChromaVectorStore, Embedder
@@ -139,32 +141,50 @@ def score(results: list[QuestionResult], k: int) -> dict[str, float]:
 Searcher = Callable[[str, int], list[str]]
 
 
-def searcher(store: ChromaVectorStore, mode: str) -> Searcher:
-    """Ranked sources for a question, by the retrieval mode the API offers."""
-    if mode == "dense":
-        return lambda question, k: [hit.metadata["source"] for hit in store.search(question, k)]
-    if mode == "hybrid":
+# The API's retrieval options: dense or hybrid, each with or without reranking.
+MODES = [*hybrid.MODES, *(f"{mode}+rerank" for mode in hybrid.MODES)]
+
+
+def searcher(store: ChromaVectorStore, mode: str, scorer: rerank.Scorer | None = None) -> Searcher:
+    """Ranked sources for a question, retrieved the way the API does for `mode`.
+
+    "<mode>+rerank" retrieves `hybrid.candidates(k)` chunks by <mode>, then keeps
+    the `k` that `scorer` (Pinecone's rerank model by default) rates highest.
+    """
+    base, _, suffix = mode.partition("+")
+    if mode not in MODES:
+        raise ValueError(f"unknown mode {mode!r}")
+    if base == "hybrid":
         keyword_index = hybrid.BM25Index(store.all_chunks())
-        return lambda question, k: [
-            hit.metadata["source"] for hit in hybrid.hybrid_search(store, keyword_index, question, k)
-        ]
-    raise ValueError(f"unknown mode {mode!r}")
+        retrieve = lambda question, n: hybrid.hybrid_search(store, keyword_index, question, n)  # noqa: E731
+    else:
+        retrieve = store.search
+    if suffix == "rerank":
+        scorer = scorer or rerank.get_reranker()
+
+        def search(question: str, k: int) -> list[str]:
+            hits = rerank.rerank(retrieve(question, hybrid.candidates(k)), question, k, scorer)
+            return [hit.metadata["source"] for hit in hits]
+
+        return search
+    return lambda question, k: [hit.metadata["source"] for hit in retrieve(question, k)]
 
 
 def evaluate_setting(
     docs: list[Path], cases: list[Case], setting: ChunkSetting, ks: list[int], embed: Embedder,
-    modes: list[str] = DEFAULT_MODES,
+    modes: list[str] = DEFAULT_MODES, scorer: rerank.Scorer | None = None,
 ) -> list[SettingResult]:
     """One result per mode, all from one index built at `setting`."""
     store = build_store(docs, setting, embed)
-    return [evaluate_mode(store, cases, setting, ks, mode) for mode in modes]
+    return [evaluate_mode(store, cases, setting, ks, mode, scorer) for mode in modes]
 
 
 def evaluate_mode(
-    store: ChromaVectorStore, cases: list[Case], setting: ChunkSetting, ks: list[int], mode: str
+    store: ChromaVectorStore, cases: list[Case], setting: ChunkSetting, ks: list[int], mode: str,
+    scorer: rerank.Scorer | None = None,
 ) -> SettingResult:
     stored = store.collection.get(include=["documents"])["documents"]
-    search = searcher(store, mode)
+    search = searcher(store, mode, scorer)
     k_max = max(ks)
     questions = []
     for case in cases:
@@ -199,14 +219,15 @@ def misses(result: SettingResult, k: int) -> list[QuestionResult]:
     return [q for q in result.questions if q.rank is None or q.rank > k]
 
 
-def main(argv: list[str] | None = None, embed: Embedder | None = None) -> int:
+def main(argv: list[str] | None = None, embed: Embedder | None = None, scorer: rerank.Scorer | None = None) -> int:
     parser = argparse.ArgumentParser(description="Compare retrieval at several chunk sizes (hit rate@k, MRR).")
     parser.add_argument("--docs", type=Path, required=True, help="Folder of .txt/.md documents to index.")
     parser.add_argument("--questions", type=Path, default=DEFAULT_QUESTIONS, help="JSON list of question/expected_source.")
     parser.add_argument("--settings", nargs="+", type=parse_setting, default=[parse_setting(s) for s in DEFAULT_SETTINGS],
                         metavar="SIZE:OVERLAP", help=f"Chunk settings to compare (default {' '.join(DEFAULT_SETTINGS)}).")
-    parser.add_argument("--modes", nargs="+", choices=hybrid.MODES, default=DEFAULT_MODES,
-                        help="Retrieval modes to compare (default dense).")
+    parser.add_argument("--modes", nargs="+", choices=MODES, default=DEFAULT_MODES,
+                        help="Retrieval modes to compare (default dense). The +rerank modes call "
+                             "Pinecone's rerank model once per question and need PINECONE_API_KEY.")
     parser.add_argument("-k", nargs="+", type=int, default=DEFAULT_KS, help=f"Cutoffs to score at (default {DEFAULT_KS}).")
     parser.add_argument("--out", type=Path, help="Also save the scores and per-question ranks as JSON.")
     args = parser.parse_args(argv)
@@ -229,10 +250,12 @@ def main(argv: list[str] | None = None, embed: Embedder | None = None) -> int:
         print(f"error: expected_source not among the documents: {unknown}", file=sys.stderr)
         return 2
 
-    if embed is None:
+    needs_reranker = scorer is None and any(m.endswith("+rerank") for m in args.modes)
+    if embed is None or needs_reranker:
         from dotenv import load_dotenv
 
-        load_dotenv()
+        load_dotenv()  # OPENAI_API_KEY, and PINECONE_API_KEY for the rerank model
+    if embed is None:
         try:
             embed = vector_store.open_embedder(vector_store.require_env("OPENAI_API_KEY")["OPENAI_API_KEY"])
         except vector_store.VectorStoreError as e:
@@ -241,7 +264,11 @@ def main(argv: list[str] | None = None, embed: Embedder | None = None) -> int:
     caching = CachingEmbedder(embed)
 
     print(f"{len(docs)} documents, {len(cases)} questions, model {vector_store.EMBEDDING_MODEL}\n")
-    results = [r for s in args.settings for r in evaluate_setting(docs, cases, s, ks, caching, args.modes)]
+    try:
+        results = [r for s in args.settings for r in evaluate_setting(docs, cases, s, ks, caching, args.modes, scorer)]
+    except vector_store.VectorStoreError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
     print(results_table(results, ks))
 
     k_report = max(ks)

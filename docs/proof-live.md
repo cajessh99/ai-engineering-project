@@ -134,3 +134,36 @@ curl -s -X POST $API/ask -H "Content-Type: application/json" \
 
 Retrieval still returns its five closest chunks, but none of them covers the question, so
 `/ask` gives the fixed refusal and cites nothing.
+
+## 7. Hybrid search, live: a refusal becomes a cited answer
+
+After hybrid search was deployed (commit 40520fe), the same question was asked both ways.
+The answer to it is one sentence in `doc4_product.txt`, inside a section about robot
+incidents.
+
+```bash
+Q="What is the procedure for reporting a workplace injury?"
+curl -s -G $API/debug/retrieve --data-urlencode "q=$Q" --data-urlencode "mode=dense"
+curl -s -G $API/debug/retrieve --data-urlencode "q=$Q" --data-urlencode "mode=hybrid"
+```
+
+| mode | top 5 chunks (similarity / BM25 keyword score) |
+| --- | --- |
+| dense | `doc3_security:8` (0.438), `doc1_handbook:16` (0.412), `doc3_security:9` (0.403), `doc1_handbook:20` (0.401), `doc6_facilities:2` (0.355) |
+| hybrid | `doc3_security:8` (0.438 / 3.03), **`doc4_product:6` (0.334 / 6.73)**, `doc1_handbook:12` (0.334 / 2.89), `doc6_facilities:0` (0.309 / 3.69), `doc1_handbook:16` (0.412 / none) |
+
+`doc4_product:6`, the chunk with the answer, has the highest keyword score by far
+("injuries", "procedures"), but by similarity alone it ranks 7th, just outside the top 5
+that `/ask` sends to Claude. Fusing the two rankings lifts it to 2nd.
+
+```bash
+curl -s -X POST $API/ask -H "Content-Type: application/json" -d "{\"question\": \"$Q\"}"
+curl -s -X POST $API/ask -H "Content-Type: application/json" -d "{\"question\": \"$Q\", \"retrieval\": \"hybrid\"}"
+```
+
+- **Dense** ($0.000221): "I don't have enough information to answer that. Sources: none"
+- **Hybrid** ($0.000582): "The context only partly covers this. For a people injury, site
+  emergency procedures come first, and then the Northwind incident process applies. The
+  context does not describe the steps of either process, so I don't have enough information
+  to give the full procedure. Separately, near-misses (not injuries) must be reported in the
+  Safety app within 24 hours. Sources: doc4_product:6, doc1_handbook:16"

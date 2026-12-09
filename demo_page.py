@@ -91,6 +91,12 @@ with ask_tab:
             "which helps when the question shares exact words with the answer.",
             key="retrieval",
         )
+        use_rerank = st.checkbox(
+            "Rerank",
+            help="Retrieve 20 candidates, then let a rerank model (bge-reranker-v2-m3 on Pinecone) "
+            "read each one with the question and keep the best 5.",
+            key="rerank",
+        )
         force_bad = st.checkbox(
             "Guardrail demo (force_bad)",
             help="The first attempt asks Claude for malformed output; validation rejects it and the API retries.",
@@ -103,7 +109,7 @@ with ask_tab:
             st.warning("Type a question first.")
             st.stop()
 
-        payload = {"question": question, "force_bad": force_bad, "retrieval": retrieval}
+        payload = {"question": question, "force_bad": force_bad, "retrieval": retrieval, "rerank": use_rerank}
         if only_source.strip():
             payload["filter"] = {"source": only_source.strip()}
         with st.spinner("Retrieving chunks and asking Claude…"):
@@ -136,7 +142,8 @@ with ask_tab:
         with st.expander(f"Retrieved chunks ({len(retrieved)})", expanded=True):
             st.caption(
                 f"The chunks retrieval put in the prompt, best match first, by "
-                f"{RETRIEVAL_LABELS.get(body.get('retrieval', 'dense'), 'dense')} retrieval. "
+                f"{RETRIEVAL_LABELS.get(body.get('retrieval', 'dense'), 'dense')} retrieval"
+                f"{', reranked' if body.get('rerank') else ''}. "
                 "✅ marks the ones the answer cites."
             )
             if "filter" in payload:

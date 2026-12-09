@@ -141,6 +141,8 @@ class SearchHit:
     # matched, and the reciprocal-rank-fusion score the results are ordered by.
     keyword_score: float | None = None
     fused_score: float | None = None
+    # Set by reranking (rerank.py): the reranker's relevance score, which the results are then ordered by.
+    rerank_score: float | None = None
 
     @property
     def similarity(self) -> float | None:

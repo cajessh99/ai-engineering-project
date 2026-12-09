@@ -128,3 +128,28 @@ def test_hybrid_mode_scores_alongside_dense_from_one_index(corpus):
     assert [r.mode for r in results] == ["dense", "hybrid"]
     assert results[0].chunks == results[1].chunks
     assert results[1].scores["k=1"]["hit_rate"] == 1.0
+
+
+def test_rerank_mode_reorders_candidates_with_the_scorer(corpus):
+    docs, questions = corpus
+    cases = eval_retrieval.load_cases(questions)
+    calls = []
+
+    def prefer_pay(query, texts):
+        calls.append(len(texts))
+        return [1.0 if "Salary" in t else 0.0 for t in texts]
+
+    [dense, reranked] = eval_retrieval.evaluate_setting(
+        sorted(docs.glob("*.txt")), cases, ChunkSetting(100, 20), [1], fake_embed, ["dense", "dense+rerank"], prefer_pay
+    )
+    assert reranked.mode == "dense+rerank"
+    assert len(calls) == len(cases)
+    # The scorer always prefers pay.txt, so the remote question now misses at k=1.
+    assert [q.rank for q in reranked.questions] == [None, 1]
+    assert dense.scores["k=1"]["hit_rate"] == 1.0
+
+
+def test_unknown_mode_is_rejected(corpus):
+    docs, _ = corpus
+    with pytest.raises(ValueError):
+        eval_retrieval.searcher(None, "sparse")

@@ -9,6 +9,20 @@ Kept here instead of GitHub Issues while nothing goes to GitHub. Every item star
 
 Besides the six Northwind docs (65 chunks), the live index holds 3 chunks from earlier manual tests: `handbook` (one chunk whose text is `...`, source `unknown`) and `rag_document` (the course's `sample_rag_document.txt`, 2 chunks). They can show up in retrieval and get cited. There's no delete endpoint, so removing them means a delete in the Pinecone console or a one-off SDK call.
 
+## Decide the default retrieval for /ask
+
+**Status:** needs-triage
+**Added:** 2026-12-09
+
+`/ask` defaults to dense retrieval; hybrid and rerank are opt-in. On the Northwind set, hybrid + rerank measured best (hit@1 94%, hit@5 100%, MRR@5 0.953; see `docs/chunk-size-comparison.md`). Before making it the default, check how many rerank calls the Pinecone plan allows, and score answers as well as retrieval, since reranking pushed one single-sentence answer down to rank 5.
+
+## Check memory on Render
+
+**Status:** needs-triage
+**Added:** 2026-12-09
+
+QUESTIONS.md #2 is still open. Hybrid search now holds every chunk in memory as well (68 chunks today, which is small). Look at the `ask-api` memory graph in the Render dashboard after a few hybrid requests.
+
 ## Clear the local store before real postings go in
 
 **Status:** needs-triage

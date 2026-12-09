@@ -774,3 +774,59 @@ def test_a_chunk_cited_twice_is_listed_once():
 
     assert answer.sources == ["it:1", "sec:2"]
     assert answer.answer.endswith("Sources: it:1, sec:2")
+
+
+# Reranking
+
+
+def reverse_scorer(query, texts):
+    """Scores the last text highest, so reranking reverses the retrieval order."""
+    return [float(i) for i in range(len(texts))]
+
+
+@pytest.fixture
+def fake_reranker(monkeypatch):
+    calls = []
+
+    def scorer(query, texts):
+        calls.append((query, list(texts)))
+        return reverse_scorer(query, texts)
+
+    monkeypatch.setattr(main.reranking, "get_reranker", lambda: scorer)
+    return calls
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_ask_with_rerank_retrieves_candidates_and_reorders_them(fake_claude, fake_store, fake_reranker, stream):
+    fake_claude.final_text = json.dumps(STRUCTURED)
+
+    r = client.post("/ask", json={"question": "Which roles are remote?", "rerank": True, "stream": stream})
+
+    assert r.status_code == 200
+    assert fake_store.searches == [("Which roles are remote?", 20)]  # candidates, not k=5
+    assert fake_reranker[0][0] == "Which roles are remote?"
+    final = r.json() if not stream else events(r)[-1]
+    assert final["retrieved_chunk_ids"] == ["globex-pm:2", "acme-ai-pm:0"]
+    assert final["rerank"] is True
+
+
+def test_ask_without_rerank_never_calls_the_reranker(fake_claude, fake_store, fake_reranker):
+    fake_claude.final_text = json.dumps(STRUCTURED)
+
+    body = client.post("/ask", json={"question": "Which roles are remote?"}).json()
+
+    assert fake_reranker == []
+    assert fake_store.searches == [("Which roles are remote?", 5)]
+    assert body["rerank"] is False
+
+
+def test_ask_with_rerank_but_no_key_fails_before_retrieval_or_claude(fake_claude, fake_store, monkeypatch):
+    main.reranking.get_reranker.cache_clear()
+    monkeypatch.delenv("PINECONE_API_KEY", raising=False)
+
+    r = client.post("/ask", json={"question": "Which roles are remote?", "rerank": True})
+
+    assert r.status_code == 500
+    assert "PINECONE_API_KEY" in r.json()["detail"]
+    assert fake_store.searches == []
+    assert fake_claude.calls == []
