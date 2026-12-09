@@ -155,6 +155,24 @@ curl.exe -s -X POST "$API/ingest" -H "Content-Type: application/json" -d '{\"doc
 curl.exe -s "$API/debug/retrieve?q=remote+AI+PM+roles"
 ```
 
+## Batch ingest a folder
+
+`ingest_folder.py` sends every `.txt` and `.md` file in a folder to `POST /ingest`, one
+document per file: `document_id` is the file name without its extension and `source` is the
+file name. Running it again replaces those documents rather than duplicating them. It calls
+the API (local or live), so chunking and embedding still happen in FastAPI. It skips
+`README.md` unless you pass `--include-readme`, and always skips `profile.md` and `.env`.
+
+```bash
+python ingest_folder.py path/to/docs --dry-run                                  # list what would be sent
+python ingest_folder.py path/to/docs                                            # local server
+python ingest_folder.py path/to/docs --api https://ask-api-tyer.onrender.com --meta tag=policy
+```
+
+It prints each file's chunk count and exits with 1 if any file failed (the rest still run).
+A live run and the proof requests for the assignment are in
+[`docs/proof-live.md`](docs/proof-live.md).
+
 ## Test
 
 ```powershell
