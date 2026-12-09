@@ -375,7 +375,8 @@ def search_store(
     store = vector_store.get_store()
     n = hybrid.candidates(k) if rerank_hits else k
     if mode == "hybrid":
-        hits = hybrid.hybrid_search(store, get_keyword_cache().get(), question, n, filter or None)
+        # depth=candidates(k): the fused list then starts with exactly the rerank-off top k.
+        hits = hybrid.hybrid_search(store, get_keyword_cache().get(), question, n, filter or None, depth=hybrid.candidates(k))
     else:
         hits = store.search(question, n, filter or None)
     if not rerank_hits:

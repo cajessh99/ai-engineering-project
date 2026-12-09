@@ -161,3 +161,22 @@ def test_debug_retrieve_falls_back_to_retrieval_order_when_rerank_fails(store, n
     assert body["rerank_error"] == "The Pinecone rerank request failed (ServiceException)."
     assert [c["document_id"] for c in body["chunks"]] == [c["document_id"] for c in plain["chunks"]]
     assert all(c["rerank_score"] is None for c in body["chunks"])
+
+
+def test_hybrid_rerank_fallback_matches_hybrid_without_rerank(store, no_claude, monkeypatch):
+    main.get_keyword_cache.cache_clear()
+
+    def failing(query, texts):
+        raise VectorStoreError("The Pinecone rerank request failed (ServiceException).")
+
+    monkeypatch.setattr(rerank, "get_reranker", lambda: failing)
+    for i in range(30):
+        store.add_document(f"d{i}", f"posting {i} " + ("remote product manager " * (i % 4)) + f"word{i}", {"source": f"d{i}.txt"})
+    params = {"q": "remote product manager", "mode": "hybrid"}
+
+    plain = client.get("/debug/retrieve", params=params).json()
+    fallback = client.get("/debug/retrieve", params={**params, "rerank": "true"}).json()
+
+    assert fallback["rerank_error"]
+    ids = lambda body: [(c["document_id"], c["chunk_index"]) for c in body["chunks"]]  # noqa: E731
+    assert ids(fallback) == ids(plain)

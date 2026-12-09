@@ -176,9 +176,23 @@ def rrf_fuse(dense: list[SearchHit], keyword: list[tuple[SearchHit, float]], k: 
     return top
 
 
-def hybrid_search(store, keyword_index: BM25Index, query: str, k: int, filter: SearchFilter | None = None) -> list[SearchHit]:
-    """The top `k` chunks for `query` by fused embedding and BM25 rankings, among those matching `filter`."""
-    n = candidates(k)
+def hybrid_search(
+    store,
+    keyword_index: BM25Index,
+    query: str,
+    k: int,
+    filter: SearchFilter | None = None,
+    depth: int | None = None,
+) -> list[SearchHit]:
+    """The top `k` chunks for `query` by fused embedding and BM25 rankings, among those matching `filter`.
+
+    Each ranking contributes `depth` candidates (default `candidates(k)`). The
+    fused order depends on that depth, so to get more results that start with
+    exactly the top `k'` of a smaller search, pass that search's depth:
+    `hybrid_search(..., k=20, depth=candidates(5))` begins with `hybrid_search(..., k=5)`.
+    Reranking relies on this, so its fallback matches a search without rerank.
+    """
+    n = max(k, depth if depth is not None else candidates(k))
     dense = store.search(query, n, filter)
     keyword = keyword_index.search(query, n, filter)
     return rrf_fuse(dense, keyword, k)

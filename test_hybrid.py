@@ -179,3 +179,14 @@ def test_ingest_refreshes_the_keyword_index(store, no_claude):
 def test_ask_rejects_an_unknown_retrieval_mode():
     r = client.post("/ask", json={"question": "Which roles are remote?", "retrieval": "sparse"})
     assert r.status_code == 422
+
+
+def test_a_deeper_hybrid_search_at_the_same_depth_starts_with_the_shallow_one(store):
+    for i in range(30):
+        store.add_document(f"d{i}", f"posting {i} " + ("remote product manager " * (i % 4)) + f"word{i}", {"source": f"d{i}.txt"})
+    index = BM25Index(store.all_chunks())
+
+    top5 = hybrid.hybrid_search(store, index, "remote product manager", 5)
+    top20 = hybrid.hybrid_search(store, index, "remote product manager", 20, depth=hybrid.candidates(5))
+
+    assert [h.document_id for h in top20[:5]] == [h.document_id for h in top5]

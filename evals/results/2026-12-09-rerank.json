@@ -1,5 +1,5 @@
 {
-  "run_at": "2026-12-09T15:29:26+00:00",
+  "run_at": "2026-12-09T16:14:43+00:00",
   "embedding_model": "text-embedding-3-small",
   "documents": [
     "doc1_handbook.txt",
@@ -166,7 +166,7 @@
             "doc3_security.txt",
             "doc3_security.txt",
             "doc3_security.txt",
-            "doc5_it_acceptable_use.txt"
+            "doc3_security.txt"
           ]
         },
         {
@@ -202,7 +202,7 @@
             "doc6_facilities.txt",
             "doc1_handbook.txt",
             "doc6_facilities.txt",
-            "doc6_facilities.txt"
+            "doc1_handbook.txt"
           ]
         },
         {
@@ -727,7 +727,7 @@
             "doc1_handbook.txt",
             "doc1_handbook.txt",
             "doc6_facilities.txt",
-            "doc2_expenses.txt"
+            "doc6_facilities.txt"
           ]
         },
         {

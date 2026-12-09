@@ -163,7 +163,14 @@ def searcher(store: ChromaVectorStore, mode: str, scorer: rerank.Scorer | None =
         scorer = scorer or rerank.get_reranker()
 
         def search(question: str, k: int) -> list[str]:
-            hits = rerank.rerank(retrieve(question, hybrid.candidates(k)), question, k, scorer)
+            n = hybrid.candidates(k)
+            # The same candidates /ask reranks: hybrid at the depth of a k search.
+            pool = (
+                hybrid.hybrid_search(store, keyword_index, question, n, depth=n)
+                if base == "hybrid"
+                else store.search(question, n)
+            )
+            hits = rerank.rerank(pool, question, k, scorer)
             return [hit.metadata["source"] for hit in hits]
 
         return search
