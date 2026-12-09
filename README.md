@@ -173,6 +173,18 @@ It prints each file's chunk count and exits with 1 if any file failed (the rest 
 A live run and the proof requests for the assignment are in
 [`docs/proof-live.md`](docs/proof-live.md).
 
+## Evaluate retrieval
+
+`eval_retrieval.py` scores retrieval on its own (hit rate@k and MRR) at several chunk sizes.
+It builds a throwaway in-memory index per setting with the app's chunker and embedding
+model, so it doesn't touch Pinecone, and it makes no Claude calls:
+
+```bash
+python eval_retrieval.py --docs path/to/northwind-sample-docs --settings 800:100 300:50 1500:200 -k 1 3 5
+```
+
+Results and what they mean: [`docs/chunk-size-comparison.md`](docs/chunk-size-comparison.md).
+
 ## Test
 
 ```powershell
