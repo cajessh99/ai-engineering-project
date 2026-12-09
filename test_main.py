@@ -830,3 +830,34 @@ def test_ask_with_rerank_but_no_key_fails_before_retrieval_or_claude(fake_claude
     assert "PINECONE_API_KEY" in r.json()["detail"]
     assert fake_store.searches == []
     assert fake_claude.calls == []
+
+
+# Citation check
+
+
+def test_citations_of_chunks_that_were_not_retrieved_are_dropped(fake_claude):
+    fake_claude.final_text = json.dumps(
+        {**STRUCTURED, "sources": ["acme-ai-pm:0", "doc10_handbook:10", "globex-pm:9"]}
+    )
+
+    body = client.post("/ask", json={"question": "Which roles are remote?"}).json()
+
+    assert body["answer"]["sources"] == ["acme-ai-pm:0"]
+    assert body["answer"]["answer"].endswith("Sources: acme-ai-pm:0")
+    assert body["invalid_citations"] == ["doc10_handbook:10", "globex-pm:9"]
+
+
+def test_valid_citations_are_left_alone(fake_claude):
+    fake_claude.final_text = json.dumps({**STRUCTURED, "sources": ["globex-pm:2", "acme-ai-pm:0"]})
+
+    body = client.post("/ask", json={"question": "Which roles are remote?"}).json()
+
+    assert body["answer"]["sources"] == ["globex-pm:2", "acme-ai-pm:0"]
+    assert body["invalid_citations"] == []
+
+
+def test_grounding_prompt_has_a_partial_answer_rule():
+    prompt = main.grounding_prompt("q", "ctx")
+    assert "answers only part of the question" in prompt
+    assert "If nothing in the context answers any part of the question" in prompt
+    assert main.INSUFFICIENT_CONTEXT_ANSWER in prompt

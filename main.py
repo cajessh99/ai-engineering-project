@@ -67,8 +67,12 @@ ASK_RETRIEVE_K = 5
 # Fixed wording, so evals can count refusals by matching it.
 INSUFFICIENT_CONTEXT_ANSWER = "I don't have enough information to answer that."
 # The grounding prompt: sent as the last user turn in place of the bare question.
-GROUNDING_TEMPLATE = """Answer using ONLY the context below.
-If the context does not contain the answer, say:
+# Partial answers get their own rule: with only "answer or refuse", Claude flipped
+# between the two from run to run on questions the context answers in part.
+GROUNDING_TEMPLATE = """Answer using ONLY the context below. Do not use outside knowledge.
+If the context answers only part of the question, answer that part, cite it, and say
+plainly what the context doesn't cover.
+If nothing in the context answers any part of the question, say exactly:
 "{insufficient}"
 Cite the document_id of each chunk you used.
 End every answer with a last line listing the chunks you used:
@@ -249,6 +253,9 @@ class AskResponse(AnswerStats):
     attempts: int = Field(description="Calls to Claude it took to get a valid answer (tokens and cost cover all of them).")
     validation_errors: list[str] = Field(
         description="Why each rejected attempt failed validation; empty when the first answer was valid."
+    )
+    invalid_citations: list[str] = Field(
+        description="Chunk IDs Claude cited that weren't among the retrieved chunks; removed from `sources`."
     )
 
 
@@ -598,6 +605,22 @@ async def final_message(messages: list[dict], output_format: dict | None):
             raise HTTPException(502, "The connection to the Anthropic API was lost.") from e
 
 
+def keep_retrieved_citations(answer: StructuredAnswer, chunk_ids: list[str]) -> tuple[StructuredAnswer, list[str]]:
+    """The answer citing only chunks it was given, and the citations dropped.
+
+    Claude sometimes cites a chunk ID that wasn't in the context (a wrong
+    document or chunk number). Those are removed from `sources`, and the
+    Sources line is rebuilt from what's left.
+    """
+    retrieved = set(chunk_ids)
+    invalid = [source for source in answer.sources if source not in retrieved]
+    if not invalid:
+        return answer, []
+    logger.warning("/ask dropped %d citation(s) of chunks that weren't retrieved", len(invalid))
+    kept = [source for source in answer.sources if source in retrieved]
+    return StructuredAnswer.model_validate({**answer.model_dump(), "sources": kept}), invalid
+
+
 def describe_errors(e: ValidationError) -> list[str]:
     """Readable validation errors, such as "confidence: Input should be 'low', 'medium' or 'high'"."""
     return [
@@ -640,11 +663,13 @@ async def json_response(body: AskRequest, context: str, chunk_ids: list[str], st
     stats = answer_stats("/ask json", finals, started)
     if answer is None:
         raise HTTPException(502, "Claude's answer didn't match the expected format, even after a retry.")
+    answer, invalid_citations = keep_retrieved_citations(answer, chunk_ids)
     return {
         "answer": answer,
         **stats,
         "attempts": len(finals),
         "validation_errors": validation_errors,
+        "invalid_citations": invalid_citations,
         "retrieved_chunk_ids": chunk_ids,
         "retrieval": body.retrieval,
         "rerank": body.rerank,

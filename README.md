@@ -254,8 +254,10 @@ lose them: the free plan's disk is wiped on every redeploy and restart.
 The grounding prompt (`GROUNDING_TEMPLATE` in `main.py`):
 
 ```text
-Answer using ONLY the context below.
-If the context does not contain the answer, say:
+Answer using ONLY the context below. Do not use outside knowledge.
+If the context answers only part of the question, answer that part, cite it, and say
+plainly what the context doesn't cover.
+If nothing in the context answers any part of the question, say exactly:
 "I don't have enough information to answer that."
 Cite the document_id of each chunk you used.
 End every answer with a last line listing the chunks you used:
@@ -279,6 +281,20 @@ output schema requires a `sources` list (the `document_id:chunk` IDs Claude used
 server builds the line from it, replacing any `Sources:` line Claude wrote itself. Claude
 often leaves the line out of short answers when only the prompt asks for it. Streamed
 answers have no schema, so there the prompt alone asks for the line.
+
+**Partial answers.** The rule for questions the context answers only in part was added after
+a live test. With only "answer, or give the fixed refusal", Claude flipped between the two
+from run to run: across 3 runs each, the mileage question (the docs give a rate only for
+trips over 50 miles) was refused twice, and the workplace-injury question once. With the
+partial-answer rule, both were answered 3 times out of 3, with citations, and the
+CEO-salary question was still refused 3 times out of 3. The fixed refusal is now for
+questions nothing in the context touches.
+
+**Citation check.** Claude sometimes cites a chunk it wasn't given, such as
+`doc10_handbook:10` (no such document) or `doc6_facilities:10` (that document has 4
+chunks). JSON answers keep only citations among `retrieved_chunk_ids`, rebuild the
+`Sources:` line from them, and list the removed IDs in `invalid_citations`. Streamed
+answers go out as Claude writes them, so they aren't checked.
 
 ### `/ask` request
 

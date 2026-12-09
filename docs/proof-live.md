@@ -206,3 +206,33 @@ curl -s -X POST $API/ask -H "Content-Type: application/json" \
 Regression check, with default settings (dense, no rerank): the mileage question still gives
 the cited "45 pence per mile" answer (`doc2_expenses:3`), and the CEO-salary question still
 gives the refusal.
+
+## 9. Fix: partial answers flip-flopped, and some citations were invented
+
+In the Streamlit page, the workplace-injury question was refused under both dense and
+hybrid retrieval, even though hybrid retrieves the answer chunk (`doc4_product:6`). The
+cause was the prompt, not retrieval. It offered only "answer" or "give the fixed refusal",
+and these docs only partly answer the question, so Claude picked one or the other from run
+to run. An A/B run on the live index (hybrid retrieval, 3 runs per question per prompt,
+$0.0064):
+
+| question | old prompt | prompt with a partial-answer rule |
+| --- | --- | --- |
+| mileage rate (the docs cover only trips over 50 miles) | refused 2 of 3 | answered 3 of 3 |
+| workplace injury | refused 1 of 3 | answered 3 of 3 |
+| laptop for personal use (answer chunk not retrieved) | refused 3 of 3 | answered 3 of 3, saying the docs don't address it directly |
+| CEO salary (not in the docs) | refused 3 of 3 | refused 3 of 3 |
+
+The same run showed Claude citing chunks it was never given: `doc10_handbook:10` (no such
+document) and `doc6_facilities:10` (that document has 4 chunks). JSON answers now drop
+any citation not in `retrieved_chunk_ids` and list it in `invalid_citations`.
+
+After both fixes, run locally against the live index (2 runs each, $0.0046):
+
+| question | dense | hybrid |
+| --- | --- | --- |
+| mileage rate | answered, cites `doc2_expenses:3` | answered, cites `doc2_expenses:3` |
+| workplace injury | refused (answer chunk not retrieved) | answered, cites `doc4_product:6` |
+| CEO salary | refused | refused |
+
+3 invalid citations were caught and removed, including `doc6_facilities:10` twice.
