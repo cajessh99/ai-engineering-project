@@ -16,6 +16,13 @@ Besides the six Northwind docs (65 chunks), the live index holds 3 chunks from e
 
 `/ask` defaults to dense retrieval; hybrid and rerank are opt-in. On the Northwind set, hybrid + rerank measured best (hit@1 94%, hit@5 100%, MRR@5 0.953; see `docs/chunk-size-comparison.md`). Before making it the default, check how many rerank calls the Pinecone plan allows, and score answers as well as retrieval, since reranking pushed one single-sentence answer down to rank 5.
 
+## Label eval questions with the answering chunk, not just the document
+
+**Status:** needs-triage
+**Added:** 2026-12-09
+
+`eval_retrieval.py` counts a hit when any chunk of the expected document is retrieved. Live, "Can I take my work laptop home for personal use?" counted as a hit in every mode, yet `/ask` refused it, because the answer chunk (`doc3_security:8`, "Limited personal use is tolerated…") ranked 8th at best. Chunk labels depend on chunk size, so label the answer sentence (an `expected_text` snippet) and count a hit when a retrieved chunk contains it. Then rerun the dense, hybrid and rerank comparison.
+
 ## Check memory on Render
 
 **Status:** needs-triage

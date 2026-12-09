@@ -167,3 +167,42 @@ curl -s -X POST $API/ask -H "Content-Type: application/json" -d "{\"question\": 
   context does not describe the steps of either process, so I don't have enough information
   to give the full procedure. Separately, near-misses (not injuries) must be reported in the
   Safety app within 24 hours. Sources: doc4_product:6, doc1_handbook:16"
+
+## 8. Reranking, live
+
+After reranking was deployed (commit 19912e7). `rerank=true` retrieves 20 candidates and
+keeps the 5 that `bge-reranker-v2-m3` scores highest. Latencies are from warm requests.
+
+```bash
+curl -s -G $API/debug/retrieve --data-urlencode "q=$Q" --data-urlencode "mode=hybrid" --data-urlencode "rerank=true"
+curl -s -X POST $API/ask -H "Content-Type: application/json" \
+  -d "{\"question\": \"$Q\", \"retrieval\": \"hybrid\", \"rerank\": true}"
+```
+
+| question | mode | top 5 chunks | latency |
+| --- | --- | --- | --- |
+| Can I take my work laptop home for personal use? | dense | `doc1_handbook:6`, `doc3_security:4`, `doc1_handbook:15`, `doc5_it_acceptable_use:0`, `doc2_expenses:6` | — |
+| | hybrid | `doc3_security:4`, `doc1_handbook:6`, `doc1_handbook:15`, `doc3_security:2`, `doc5_it_acceptable_use:0` | 775 ms |
+| | hybrid + rerank | `doc3_security:4`, `doc3_security:3`, `doc1_handbook:12`, `doc1_handbook:15`, `doc2_expenses:8` | 838 ms |
+| What is the procedure for reporting a workplace injury? | dense | `doc3_security:8`, `doc1_handbook:16`, `doc3_security:9`, `doc1_handbook:20`, `doc6_facilities:2` | 671 ms |
+| | dense + rerank | `doc1_handbook:16`, `doc3_security:9`, `doc1_handbook:8`, `doc6_facilities:2`, `doc4_product:6` | 1,031 ms |
+| | hybrid | `doc3_security:8`, **`doc4_product:6`**, `doc1_handbook:12`, `doc6_facilities:0`, `doc1_handbook:16` | 703 ms |
+| | hybrid + rerank | `doc1_handbook:16`, `doc3_security:9`, `doc1_handbook:8`, `doc6_facilities:2`, `doc4_product:6` | 947 ms |
+
+- **Reranking adds about 250–350 ms,** one Pinecone rerank call.
+- **It matches the offline eval.** It moves the security policy to first place for the
+  laptop question, and it keeps the injury chunk but drops it from 2nd (hybrid) to 5th.
+- **`/ask` with hybrid + rerank on the injury question** still answers from
+  `doc4_product:6` ("site emergency procedures come first, followed by the Northwind
+  incident process"). It opens with the refusal sentence because the full steps aren't in
+  the docs. $0.000567.
+- **A limitation the eval hides:** `/ask` refused the laptop question in every mode
+  ($0.000221). The answer is `doc3_security:8` ("Limited personal use is tolerated if…"),
+  which never says "laptop" or "home". It ranks 8th with reranking, 13th with hybrid, and
+  outside the top 20 with dense. The eval counts that question as a hit, because another
+  chunk of `doc3_security.txt` is retrieved. Hit rate is measured per document, so it
+  overstates how often the chunk with the answer reaches Claude.
+
+Regression check, with default settings (dense, no rerank): the mileage question still gives
+the cited "45 pence per mile" answer (`doc2_expenses:3`), and the CEO-salary question still
+gives the refusal.
